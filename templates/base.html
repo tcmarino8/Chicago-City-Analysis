@@ -148,7 +148,8 @@
         border-radius: 6px;
         padding: 0.38rem 0.48rem;
       }
-      .map-stage { position: relative; width: 100%; height: calc(100vh - 52px); }
+      .map-stage { position: relative; width: 100%; height: calc(100dvh - 52px); }
+      .workspace-shell.details-open .map-stage { height: calc(70dvh - 52px); }
       .workspace-map { width: 100%; height: 100%; }
       .map-zoom-controls {
         position: absolute;
@@ -187,6 +188,8 @@
         color: #e7ebf3;
         border-top: 1px solid #2f405c;
         padding: 1rem 1.5rem 1.5rem;
+        height: 30dvh;
+        overflow-y: auto;
       }
       .overlay-panel.is-hidden { display: none; }
       .overlay-panel h3 { margin: 0 0 6px 0; font-size: 1rem; }
@@ -289,7 +292,8 @@
         .workspace-controls { position: relative; inset: auto; max-height: 42vh; overflow-y: auto; border-radius: 0; }
         .workspace-controls.is-collapsed { display: none; }
         .workspace-controls .control-group { min-width: 110px; flex: 1 1 130px; }
-        .map-stage { height: 72dvh; min-height: 430px; }
+        .map-stage, .workspace-shell.details-open .map-stage { height: 72dvh; min-height: 430px; }
+        .overlay-panel { height: auto; overflow: visible; }
         .mode-switch { flex-wrap: wrap; }
         .floating-message { right: 14px; }
       }

@@ -1,9 +1,9 @@
 {% extends "base.html" %}
 {% block content %}
-<div class="workspace-shell">
+<div class="workspace-shell details-open">
   <div class="workspace-tabbar" aria-label="Workspace views">
     <button type="button" class="filter-toggle" id="tab-menu-toggle" aria-expanded="false" aria-controls="tab-menu-panel">Views</button>
-    <button type="button" class="filter-toggle" id="details-toggle" aria-expanded="false" aria-controls="overlay-panel">Show details</button>
+    <button type="button" class="filter-toggle" id="details-toggle" aria-expanded="true" aria-controls="overlay-panel">Hide details</button>
     <button type="button" class="filter-toggle right" id="filter-toggle" aria-expanded="false" aria-controls="workspace-form">Filters</button>
   </div>
 
@@ -169,7 +169,7 @@
     {% endif %}
   </div>
 
-  <section class="overlay-panel is-hidden" id="overlay-panel" aria-labelledby="overlay-title">
+  <section class="overlay-panel" id="overlay-panel" aria-labelledby="overlay-title">
     <div class="overlay-heading">
       <h3 id="overlay-title">Air Quality Overlay</h3>
       <span id="data-status" class="data-status warning">Checking source</span>
@@ -478,6 +478,7 @@
       zoomIn.disabled = false;
       zoomOut.disabled = false;
       applyMode(activeMode, activeAqiView);
+      new ResizeObserver(() => Plotly.Plots.resize(mapElement)).observe(mapElement);
     }).catch(error => {
       document.getElementById('overlay-stats').textContent = `Map could not be loaded: ${error.message}`;
       document.getElementById('overlay-panel').classList.remove('is-hidden');
@@ -544,7 +545,7 @@
     const tabMenuPanel = document.getElementById('tab-menu-panel');
     const detailsToggle = document.getElementById('details-toggle');
     const weatherSection = document.getElementById('weather-section');
-    let showDetails = false;
+    let showDetails = true;
 
     function updateModeScopedControls(mode) {
       modeScopedControls.forEach((group) => {
@@ -744,6 +745,7 @@
         titleEl.textContent = titles[mode] || 'Overlay';
       }
       overlayPanel.classList.toggle('is-hidden', !showDetails);
+      document.querySelector('.workspace-shell').classList.toggle('details-open', showDetails);
       weatherSection.hidden = mode !== 'weather';
       timeEl.textContent = payload.time ? `Selected: ${payload.time}` : 'No compatible time slice';
       statsEl.innerHTML = '';
@@ -1095,7 +1097,9 @@
       detailsToggle.setAttribute('aria-expanded', String(showDetails));
       detailsToggle.textContent = showDetails ? 'Hide details' : 'Show details';
       applyMode(activeMode, activeAqiView);
-      if (showDetails) overlayPanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      if (showDetails && window.matchMedia('(max-width: 780px)').matches) {
+        overlayPanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
     });
     filterToggle.addEventListener('click', () => {
       const form = document.getElementById('workspace-form');
