@@ -5,6 +5,7 @@ plotly>=5.0.0
 Flask>=3.0.0
 networkx>=3.0
 requests>=2.31.0
+python-dotenv>=1.0.0
 scipy>=1.14.0
 osmnx>=2.0.0
 pykrige>=1.7.0

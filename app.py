@@ -11,6 +11,7 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import requests
+from dotenv import dotenv_values
 from flask import Flask, jsonify, redirect, render_template, request, url_for
 from sodapy import Socrata
 
@@ -498,8 +499,17 @@ def _chicago_tract_geojson() -> dict[str, object]:
     return {"type": "FeatureCollection", "features": features}
 
 
-@lru_cache(maxsize=8)
 def _census_tract_frame(year: int) -> pd.DataFrame:
+    census_key = os.getenv(config.CENSUS_API_KEY_ENV_VAR)
+    if census_key is None:
+        census_key = dotenv_values(config.PROJECT_ROOT / ".env").get(config.CENSUS_API_KEY_ENV_VAR)
+    if not census_key or not census_key.strip():
+        raise RuntimeError(f"Census API key required. Set {config.CENSUS_API_KEY_ENV_VAR} in your environment or local .env file.")
+    return _census_tract_frame_cached(year, census_key.strip())
+
+
+@lru_cache(maxsize=8)
+def _census_tract_frame_cached(year: int, census_key: str) -> pd.DataFrame:
     selected_vars = [
         "B01003_001E",
         "B19013_001E",
@@ -512,23 +522,21 @@ def _census_tract_frame(year: int) -> pd.DataFrame:
         "get": "NAME," + ",".join(selected_vars),
         "for": "tract:*",
         "in": "state:17 county:031",
+        "key": census_key,
     }
-    census_key = os.getenv(config.CENSUS_API_KEY_ENV_VAR, "").strip()
-    if census_key:
-        params["key"] = census_key
-
-    resp = requests.get(base_url, params=params, timeout=60)
-    resp.raise_for_status()
+    try:
+        resp = requests.get(base_url, params=params, timeout=60)
+        resp.raise_for_status()
+    except requests.RequestException:
+        raise RuntimeError("Census API request failed. Check the API key and network connection.") from None
     content_type = resp.headers.get("Content-Type", "")
     if "json" not in content_type.lower():
-        snippet = resp.text[:180].replace("\n", " ").strip()
-        if "Missing Key" in snippet or "invalid key" in snippet.lower():
-            raise RuntimeError(
-                f"Census API key required. Set {config.CENSUS_API_KEY_ENV_VAR} in your environment."
-            )
-        raise RuntimeError(f"Census API returned non-JSON content: {snippet}")
+        raise RuntimeError("Census API returned a non-JSON response. Check the API key.")
 
-    rows = resp.json()
+    try:
+        rows = resp.json()
+    except ValueError:
+        raise RuntimeError("Census API returned invalid JSON.") from None
     if not isinstance(rows, list) or len(rows) < 2:
         raise RuntimeError("Census API returned no tract data for Cook County, IL.")
     df = pd.DataFrame(rows[1:], columns=rows[0])
@@ -557,9 +565,9 @@ def _build_census_overlay(metric_key: str, view_mode: str, year_new: int, year_o
     metric_var = metric_meta["variable"]
 
     try:
-        geojson = deepcopy(_chicago_tract_geojson())
         new_df = _census_tract_frame(year_new)
         old_df = _census_tract_frame(year_old) if view_mode == "change" else None
+        geojson = deepcopy(_chicago_tract_geojson())
     except Exception as exc:
         return {
             "available": False,

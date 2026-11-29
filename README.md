@@ -27,8 +27,8 @@ This folder is now configured for Vercel serverless deployment.
 ### Environment variables
 
 - Optional: `SOCRATA_APP_TOKEN` (recommended for higher API limits)
-- Optional: `CENSUS_API_KEY` (required for ACS Census overlay if Census API enforces key checks)
-- If omitted, the app still uses public API access.
+- Required for the ACS Census overlay: `CENSUS_API_KEY`. Set it in the server environment (including Vercel project settings) or in the local project's `.env` file. An environment variable takes precedence over `.env`. Never commit the key.
+- The Socrata token is optional; public access is used when it is omitted.
 
 ### Data freshness
 
