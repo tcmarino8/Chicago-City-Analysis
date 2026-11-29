@@ -87,20 +87,76 @@ class WorkspaceAirDataTests(unittest.TestCase):
             response = self.client.get("/workspace?format=json")
         self.assertIn("No usable air-quality observations", response.get_json()["message"])
 
-    def test_coverage_fallback_can_be_changed_and_recovers(self):
+    def test_navigation_includes_bins_below_coverage(self):
         with patch.object(data_intake, "get_prepared_data", return_value=self.prepared_data()):
             response = self.client.get("/workspace?bin=12h&coverage=0.75")
-            self.assertIn(b"No time bins meet the current coverage threshold", response.data)
-            self.assertIn(b"Apply filters", response.data)
-            self.assertIn(b'name="aq_metric"', response.data)
-            recovered = self.client.get("/workspace?format=json&bin=12h&coverage=0")
-        self.assertIsNone(recovered.get_json().get("message"))
-        self.assertEqual(len(recovered.get_json()["time_options"]), 2)
+            result = self.client.get("/workspace?format=json&bin=12h&coverage=0.75")
+        self.assertIn(b'id="time-previous"', response.data)
+        self.assertIn(b'id="time-next"', response.data)
+        self.assertIsNone(result.get_json().get("message"))
+        self.assertEqual(len(result.get_json()["time_options"]), 2)
+        self.assertIn("Warning: coverage below threshold", result.get_json()["workspace_payload"]["uptime_stats"])
 
     def test_missing_metric_values_do_not_count_toward_coverage(self):
         app.PREPARED = self.prepared_data()
         options = app._time_options("12h", 0, "other_metric")
         self.assertEqual([option["value"] for option in options], ["2024-01-02T00:00:00"])
+
+    def test_variance_includes_endpoints_and_four_intermediate_bins(self):
+        rows = []
+        for hour in range(6):
+            for name, value in [("one", hour), ("two", hour + 2)]:
+                if hour == 2 and name == "two":
+                    continue
+                rows.append({
+                    "sensor_name": name, "time": pd.Timestamp("2024-01-01") + pd.Timedelta(hours=hour),
+                    "latitude": 41.8, "longitude": -87.6, "aqi_value": float(value),
+                })
+        frame = pd.DataFrame(rows)
+        app.PREPARED = data_intake.PreparedData(
+            time_series=frame,
+            sensor_catalog=frame.drop_duplicates("sensor_name")[["sensor_name", "latitude", "longitude"]],
+        )
+        response = self.client.get("/workspace/variance", query_string={
+            "bin": "1h", "aq_metric": "aqi_value",
+            "start": "2024-01-01T05:00:00", "end": "2024-01-01T00:00:00", "coverage": "1",
+        })
+        self.assertEqual(response.status_code, 200)
+        result = response.get_json()
+        self.assertEqual(result["start"], "2024-01-01T00:00:00")
+        self.assertEqual(result["end"], "2024-01-01T05:00:00")
+        self.assertEqual(len(result["points"]), 6)
+        self.assertEqual([p["variance"] for p in result["points"]], [1, 1, 0, 1, 1, 1])
+        self.assertEqual([p["sensor_count"] for p in result["points"]], [2, 2, 1, 2, 2, 2])
+
+    def test_variance_rejects_invalid_endpoints_and_filters(self):
+        app.PREPARED = self.prepared_data()
+        for query in (
+            {"bin": "bad"},
+            {"bin": "12h", "aq_metric": "bad"},
+            {"bin": "12h", "start": "not a time", "end": "2024-01-02T00:00:00"},
+        ):
+            with self.subTest(query=query):
+                self.assertEqual(self.client.get("/workspace/variance", query_string=query).status_code, 400)
+
+    def test_variance_counts_each_sensor_once_if_it_moved(self):
+        frame = pd.DataFrame({
+            "sensor_name": ["one", "one", "one", "two"],
+            "time": pd.to_datetime(["2024-01-01"] * 4),
+            "latitude": [41.8, 41.8, 41.9, 41.9],
+            "longitude": [-87.6] * 4,
+            "aqi_value": [0.0, 0.0, 6.0, 4.0],
+        })
+        app.PREPARED = data_intake.PreparedData(
+            time_series=frame,
+            sensor_catalog=frame.drop_duplicates("sensor_name")[["sensor_name", "latitude", "longitude"]],
+        )
+        response = self.client.get("/workspace/variance", query_string={
+            "bin": "1h", "start": "2024-01-01T00:00:00", "end": "2024-01-01T00:00:00",
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["points"][0]["sensor_count"], 2)
+        self.assertEqual(response.get_json()["points"][0]["variance"], 1.0)
 
 
 if __name__ == "__main__":

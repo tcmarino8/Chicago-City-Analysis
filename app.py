@@ -703,7 +703,7 @@ def get_aggregated(bin_code: str, metric_column: str = "aqi_value") -> pd.DataFr
     if value_column not in source.columns:
         return pd.DataFrame(columns=["sensor_name", "time", "latitude", "longitude", "aqi_value", "reading_count"])
     df = source[["sensor_name", "time", "latitude", "longitude", value_column]].copy()
-    df[value_column] = pd.to_numeric(df[value_column], errors="coerce")
+    df[value_column] = pd.to_numeric(df[value_column], errors="coerce").replace([np.inf, -np.inf], np.nan)
     df["time_bin"] = df["time"].dt.floor(bin_code)
     aggregated = (
         df.groupby(["sensor_name", "time_bin", "latitude", "longitude"])
@@ -1056,8 +1056,10 @@ def map_workspace():
         grid_resolution = config.DEFAULT_GRID_RESOLUTION
     grid_resolution = int(np.clip(grid_resolution, 30, 120))
 
+    if bin_code not in config.BIN_OPTIONS:
+        bin_code = config.DEFAULT_BIN
     time_options = (
-        _time_options(bin_code, coverage_threshold, selected_air_metric)
+        _time_options(bin_code, 0.0, selected_air_metric)
         if not PREPARED.time_series.empty else []
     )
     if not time_options:
@@ -1065,8 +1067,6 @@ def map_workspace():
             message = "Air-quality data could not be loaded. Check the server logs and try again."
         elif PREPARED.time_series.empty:
             message = "No usable air-quality observations are available."
-        elif get_aggregated(bin_code, selected_air_metric)["aqi_value"].notna().any():
-            message = "No time bins meet the current coverage threshold. Try lowering coverage or increasing the time bin."
         else:
             message = "No observations are available for the selected air-quality metric."
         if json_request:
@@ -1205,6 +1205,8 @@ def map_workspace():
         "map_center": MAP_CENTER,
         "mapbox_config": _workspace_mapbox_config(),
         "time": time_value.strftime("%Y-%m-%d %H:%M"),
+        "time_options": time_options,
+        "selected_time": selected_time,
         "active_mode": requested_mode,
         "active_aqi_view": requested_aqi_view,
         "show_all_points": show_all_points,
@@ -1314,6 +1316,50 @@ def map_workspace():
         workspace_payload=workspace_payload,
         message=None,
     )
+
+
+@app.route("/workspace/variance")
+def workspace_variance():
+    _ensure_air_data_loaded()
+    if PREPARED.time_series.empty:
+        return jsonify({"message": "Air-quality observations are unavailable."}), 503
+    bin_code = request.args.get("bin", config.DEFAULT_BIN)
+    if bin_code not in config.BIN_OPTIONS:
+        return jsonify({"message": "Invalid time bin."}), 400
+    metric = request.args.get("aq_metric", "aqi_value")
+    if metric not in {option["value"] for option in _air_metric_options(PREPARED.time_series)}:
+        return jsonify({"message": "Invalid air-quality metric."}), 400
+    start = request.args.get("start", "")
+    end = request.args.get("end", "")
+    valid_times = {option["value"] for option in _time_options(bin_code, 0.0, metric)}
+    if start not in valid_times or end not in valid_times:
+        return jsonify({"message": "Select two available time bins for this metric and interval."}), 400
+    start_time, end_time = sorted((pd.Timestamp(start), pd.Timestamp(end)))
+    aggregated = get_aggregated(bin_code, metric)
+    data = aggregated.loc[
+        aggregated["time"].between(start_time, end_time) & aggregated["aqi_value"].notna()
+    ].copy()
+    data["weighted_value"] = data["aqi_value"] * data["reading_count"]
+    sensors = data.groupby(["time", "sensor_name"], as_index=False).agg(
+        weighted_value=("weighted_value", "sum"),
+        reading_count=("reading_count", "sum"),
+    )
+    sensors["value"] = sensors["weighted_value"] / sensors["reading_count"]
+    grouped = sensors.groupby("time")["value"]
+    counts = grouped.count()
+    variances = grouped.var(ddof=0)
+    points = [
+        {"time": time.isoformat(), "variance": float(variances.loc[time]), "sensor_count": int(counts.loc[time])}
+        for time in counts.index
+    ]
+    return jsonify({
+        "metric": metric,
+        "metric_label": _air_metric_label(metric),
+        "bin": bin_code,
+        "start": start_time.isoformat(),
+        "end": end_time.isoformat(),
+        "points": points,
+    })
 
 
 @app.route("/workspace/street-overlay")

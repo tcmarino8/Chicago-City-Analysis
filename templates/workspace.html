@@ -53,11 +53,22 @@
 
     <div class="control-group" data-modes="explorer">
       <label>Timestamp <span class="info-icon" data-help="time-help">i</span></label>
-      <select name="time">
-        {% for opt in time_options %}
-          <option value="{{ opt.value }}" {% if opt.value == selected_time %}selected{% endif %}>{{ opt.label }}</option>
-        {% endfor %}
-      </select>
+      <input type="hidden" name="time" value="{{ selected_time or '' }}" />
+      <div class="time-navigation">
+        <button type="button" id="time-previous" aria-label="Previous time bin" disabled>◀</button>
+        <output id="time-label" aria-live="polite">{{ selected_time or 'No observations' }}</output>
+        <button type="button" id="time-next" aria-label="Next time bin" disabled>▶</button>
+      </div>
+    </div>
+
+    <div class="control-group" data-modes="explorer">
+      <label>Compare observations</label>
+      <div class="time-navigation">
+        <button type="button" id="comparison-start" {% if not selected_time %}disabled{% endif %}>Set start</button>
+        <button type="button" id="comparison-end" {% if not selected_time %}disabled{% endif %}>Set end</button>
+        <button type="button" id="comparison-show" disabled>Compare</button>
+      </div>
+      <span id="comparison-selection" aria-live="polite">Set a start and end time.</span>
     </div>
 
     <div class="control-group" data-modes="explorer">
@@ -164,6 +175,12 @@
       <div class="message floating-message">{{ message }}</div>
     {% endif %}
   </div>
+
+  <section id="variance-section" class="variance-section" hidden>
+    <h3>Sensor variance over time</h3>
+    <p id="variance-message" aria-live="polite"></p>
+    <div id="variance-chart"></div>
+  </section>
 
   <section class="workspace-weather-section" id="weather-section" style="padding: 1rem 1.5rem 1.5rem; background: rgba(10,14,22,0.92); color: #eef3ff; border-top: 1px solid rgba(255,255,255,0.08);">
     <h3 style="margin: 0 0 0.75rem;">Weather Stations</h3>
@@ -1063,7 +1080,103 @@
 
     const form = document.getElementById('workspace-form');
     const workspaceShell = document.querySelector('.workspace-shell');
+    const timeInput = form.querySelector('input[name="time"]');
+    const timeLabel = document.getElementById('time-label');
+    const previousTime = document.getElementById('time-previous');
+    const nextTime = document.getElementById('time-next');
+    const comparisonStart = document.getElementById('comparison-start');
+    const comparisonEnd = document.getElementById('comparison-end');
+    const comparisonShow = document.getElementById('comparison-show');
+    const comparisonSelection = document.getElementById('comparison-selection');
+    const varianceSection = document.getElementById('variance-section');
+    const varianceMessage = document.getElementById('variance-message');
+    let timeOptions = payload.time_options || [];
+    let comparison = { start: null, end: null };
+    let comparisonController = null;
     let updateController = null;
+
+    function updateTimeNavigation() {
+      const index = timeOptions.findIndex(option => option.value === timeInput.value);
+      timeLabel.textContent = index >= 0 ? timeOptions[index].label : 'No observations';
+      previousTime.disabled = index <= 0;
+      nextTime.disabled = index < 0 || index >= timeOptions.length - 1;
+    }
+
+    function updateComparisonSelection() {
+      const label = value => timeOptions.find(option => option.value === value)?.label || value || 'not set';
+      comparisonSelection.textContent = `Start: ${label(comparison.start)} | End: ${label(comparison.end)}`;
+      comparisonShow.disabled = !comparison.start || !comparison.end;
+    }
+
+    function resetComparison() {
+      if (comparisonController) comparisonController.abort();
+      comparison = { start: null, end: null };
+      varianceSection.hidden = true;
+      updateComparisonSelection();
+    }
+
+    function moveTime(offset) {
+      const index = timeOptions.findIndex(option => option.value === timeInput.value);
+      const next = timeOptions[index + offset];
+      if (!next) return;
+      timeInput.value = next.value;
+      updateTimeNavigation();
+      refreshWorkspace();
+    }
+    previousTime.addEventListener('click', () => moveTime(-1));
+    nextTime.addEventListener('click', () => moveTime(1));
+    comparisonStart.addEventListener('click', () => {
+      comparison.start = timeInput.value;
+      varianceSection.hidden = true;
+      if (comparisonController) comparisonController.abort();
+      updateComparisonSelection();
+    });
+    comparisonEnd.addEventListener('click', () => {
+      comparison.end = timeInput.value;
+      varianceSection.hidden = true;
+      if (comparisonController) comparisonController.abort();
+      updateComparisonSelection();
+    });
+    comparisonShow.addEventListener('click', async () => {
+      if (!comparison.start || !comparison.end) return;
+      if (comparisonController) comparisonController.abort();
+      comparisonController = new AbortController();
+      const params = new URLSearchParams({
+        bin: form.querySelector('select[name="bin"]').value,
+        aq_metric: airMetricSelect.value,
+        start: comparison.start,
+        end: comparison.end,
+      });
+      varianceSection.hidden = false;
+      varianceMessage.textContent = 'Loading sensor variance…';
+      Plotly.purge('variance-chart');
+      try {
+        const response = await fetch(`/workspace/variance?${params}`, { signal: comparisonController.signal });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.message || `HTTP ${response.status}`);
+        varianceMessage.textContent = 'Population variance of sensor averages in each bin; all bins with readings are included, regardless of coverage. Hover for sensor counts.';
+        await Plotly.react('variance-chart', [{
+          x: data.points.map(point => point.time),
+          y: data.points.map(point => point.variance),
+          customdata: data.points.map(point => point.sensor_count),
+          type: 'scatter',
+          mode: 'lines+markers',
+          line: { color: '#5ba7ff' },
+          hovertemplate: '%{x}<br>Variance: %{y:.3f}<br>Sensors: %{customdata}<extra></extra>',
+        }], {
+          title: `${data.metric_label} — variance across sensors`,
+          xaxis: { title: 'Time bin', gridcolor: 'rgba(255,255,255,.1)' },
+          yaxis: { title: 'Population variance (metric units squared)', gridcolor: 'rgba(255,255,255,.1)', rangemode: 'tozero' },
+          paper_bgcolor: 'rgba(0,0,0,0)',
+          plot_bgcolor: 'rgba(0,0,0,0)',
+          font: { color: '#eef3ff' },
+          margin: { l: 75, r: 25, t: 60, b: 65 },
+        }, { responsive: true });
+      } catch (error) {
+        if (error.name !== 'AbortError') varianceMessage.textContent = `Comparison failed: ${error.message}`;
+      }
+    });
+    updateTimeNavigation();
 
     function syncSelect(select, options, selectedValue) {
       if (!select) return;
@@ -1082,15 +1195,21 @@
     async function refreshWorkspace() {
       if (updateController) updateController.abort();
       updateController = new AbortController();
+      const controller = updateController;
       const params = new URLSearchParams(new FormData(form));
       params.set('mode', activeMode);
       params.set('aqi_view', activeAqiView);
       params.set('format', 'json');
       workspaceShell.classList.add('workspace-updating');
       dataStatusEl.textContent = 'Updating';
+      previousTime.disabled = true;
+      nextTime.disabled = true;
+      comparisonStart.disabled = true;
+      comparisonEnd.disabled = true;
+      comparisonShow.disabled = true;
 
       try {
-        const response = await fetch(`/workspace?${params.toString()}`, { signal: updateController.signal });
+        const response = await fetch(`/workspace?${params.toString()}`, { signal: controller.signal });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const data = await response.json();
         const next = data.workspace_payload || {};
@@ -1104,7 +1223,10 @@
         const nextAir = next.air_config || {};
         airMetricLabel = nextAir.selected_metric_label || airMetricLabel;
         fillSelect(airMetricSelect, nextAir.metric_options || [], nextAir.selected_metric);
-        syncSelect(form.querySelector('select[name="time"]'), data.time_options, data.selected_time);
+        timeOptions = data.time_options || [];
+        timeInput.value = data.selected_time || '';
+        updateTimeNavigation();
+        updateComparisonSelection();
         syncSelect(form.querySelector('select[name="distance_km"]'), (data.distance_options_km || []).map(value => ({
           value,
           label: Number(value).toFixed(2),
@@ -1155,6 +1277,7 @@
         }, [3]);
 
         params.delete('format');
+        params.set('time', data.selected_time);
         history.replaceState(null, '', `/workspace?${params.toString()}`);
         applyMode(activeMode, activeAqiView);
       } catch (error) {
@@ -1165,7 +1288,13 @@
           statsEl.appendChild(item);
         }
       } finally {
-        workspaceShell.classList.remove('workspace-updating');
+        if (updateController === controller) {
+          workspaceShell.classList.remove('workspace-updating');
+          comparisonStart.disabled = !timeInput.value;
+          comparisonEnd.disabled = !timeInput.value;
+          updateTimeNavigation();
+          updateComparisonSelection();
+        }
       }
     }
 
@@ -1175,7 +1304,10 @@
     });
     form.querySelectorAll('select,input[type="number"]').forEach(el => {
       if (el.id !== 'mode-input' && !el.dataset.overlayControl) {
-        el.addEventListener('change', refreshWorkspace);
+        el.addEventListener('change', () => {
+          if (el.name === 'bin' || el.name === 'aq_metric') resetComparison();
+          refreshWorkspace();
+        });
       }
     });
     const showAllInput = form.querySelector('input[name="show_all"]');
@@ -1185,8 +1317,8 @@
 
     const helpText = {
       'bin-help': 'Aggregation interval for sensor observations before overlays are computed.',
-      'time-help': 'Select a valid time slice that passes the current coverage threshold.',
-      'coverage-help': 'Minimum share of sensors that must be observing for a time slice to appear.',
+      'time-help': 'Use the arrows to navigate all time bins with observations.',
+      'coverage-help': 'Warn when the share of observing sensors falls below this threshold.',
       'interp-help': 'Linear keeps a fixed sample resolution across zoom; IDW/Kriging are available for comparison.',
       'points-help': 'Default hides sensors with zero observations at this time. Turn on Show all to include them with transparency.',
       'distance-help': 'Network links are shown only when station-to-station distance is less than or equal to this threshold.'
