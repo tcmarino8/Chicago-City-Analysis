@@ -30,12 +30,16 @@
     </div>
   </div>
 
-  <form method="get" class="workspace-controls is-collapsed" id="workspace-form">
+  <form method="get" class="workspace-controls{% if workspace_payload %} is-collapsed{% endif %}" id="workspace-form">
     <input type="hidden" name="mode" id="mode-input" value="explorer" />
     <input type="hidden" name="aqi_view" id="aqi-view-input" value="sensors" />
     <div class="control-group" data-modes="explorer">
       <label>Air Quality Metric</label>
-      <select name="aq_metric" id="air-metric-select"></select>
+      <select name="aq_metric" id="air-metric-select">
+        {% for option in air_metric_options|default([]) %}
+          <option value="{{ option.value }}" {% if option.value == selected_air_metric %}selected{% endif %}>{{ option.label }}</option>
+        {% endfor %}
+      </select>
     </div>
 
     <div class="control-group" data-modes="explorer">
@@ -64,6 +68,9 @@
         {% endfor %}
       </select>
     </div>
+    {% if not workspace_payload %}
+      <button type="submit">Apply filters</button>
+    {% endif %}
 
     <div class="control-group" data-modes="explorer" data-aqi-views="interpolation">
       <label>Interpolation <span class="info-icon" data-help="interp-help">i</span></label>
@@ -1088,10 +1095,8 @@
         const data = await response.json();
         const next = data.workspace_payload || {};
         if (data.message || !next.map_center) {
-          statsEl.replaceChildren();
-          const item = document.createElement('li');
-          item.textContent = data.message || 'No data is available for these filters.';
-          statsEl.appendChild(item);
+          params.delete('format');
+          window.location.assign(`/workspace?${params.toString()}`);
           return;
         }
 

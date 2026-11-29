@@ -26,6 +26,7 @@ def fetch_rows(
     page_size: int = config.PAGE_SIZE,
     limit: int | None = None,
     app_token: str | None = None,
+    order: str | None = None,
 ) -> list[dict]:
     """Pull the full dataset via offset-based pagination."""
     client = _build_client(app_token)
@@ -37,7 +38,10 @@ def fetch_rows(
         data = None
         for attempt in range(config.SOCRATA_MAX_RETRIES + 1):
             try:
-                data = client.get(dataset_id, limit=batch_size, offset=offset)
+                query: dict[str, int | str] = {"limit": batch_size, "offset": offset}
+                if order is not None:
+                    query["order"] = order
+                data = client.get(dataset_id, **query)
                 break
             except Exception:
                 if attempt >= config.SOCRATA_MAX_RETRIES:

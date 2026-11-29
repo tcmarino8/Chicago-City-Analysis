@@ -34,6 +34,7 @@ This folder is now configured for Vercel serverless deployment.
 
 - Air-quality data now lazy-loads on the first workspace request (instead of module import) to avoid startup crashes.
 - If Socrata is unavailable and no cache is present, the app stays up and returns an empty/null air-data state rather than failing function invocation.
+- If air-quality data cannot be loaded, the workspace shows an unavailable-data message; check the server logs for the cause. If coverage is too low, try lowering Coverage or increasing Time Bin.
 - Weather, Census, and energy layers call their public APIs on demand.
 - Street network data is fetched on demand from OpenStreetMap through OSMnx.
 - Set `AIR_DATA_PREFER_LIVE=true` to test API-first loading locally. Leave it unset to use the local cache.

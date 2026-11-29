@@ -96,6 +96,7 @@ def _ensure_air_data_loaded(refresh: bool = False) -> data_intake.PreparedData:
         AIR_DATA_LOAD_ERROR = None
         return _reload_air_data(refresh=refresh)
     except Exception as exc:
+        app.logger.exception("Failed to load air-quality data")
         PREPARED = _empty_prepared_data()
         MAP_CENTER = dict(DEFAULT_MAP_CENTER)
         WORKSPACE_BBOX = geo_utils.BoundingBox(41.5, 42.2, -88.0, -87.2)
@@ -708,6 +709,7 @@ def get_aggregated(bin_code: str, metric_column: str = "aqi_value") -> pd.DataFr
 
 def _time_options(bin_code: str, min_coverage: float = 0.0, metric_column: str = "aqi_value") -> list[dict[str, str]]:
     df = get_aggregated(bin_code, metric_column)
+    df = df[df["aqi_value"].notna()]
     if df.empty:
         return []
     total_sensors = max(PREPARED.sensor_catalog.shape[0], 1)
@@ -737,7 +739,6 @@ def _uptime_stats(stats: dict[str, float]) -> list[str]:
 
 
 def _air_data_status() -> dict[str, object]:
-    _ensure_air_data_loaded()
     if PREPARED.time_series.empty or "time" not in PREPARED.time_series.columns:
         return {
             "label": "Unavailable",
@@ -1047,8 +1048,19 @@ def map_workspace():
         grid_resolution = config.DEFAULT_GRID_RESOLUTION
     grid_resolution = int(np.clip(grid_resolution, 30, 120))
 
-    time_options = _time_options(bin_code, coverage_threshold, selected_air_metric)
+    time_options = (
+        _time_options(bin_code, coverage_threshold, selected_air_metric)
+        if not PREPARED.time_series.empty else []
+    )
     if not time_options:
+        if AIR_DATA_LOAD_ERROR:
+            message = "Air-quality data could not be loaded. Check the server logs and try again."
+        elif PREPARED.time_series.empty:
+            message = "No usable air-quality observations are available."
+        elif get_aggregated(bin_code, selected_air_metric)["aqi_value"].notna().any():
+            message = "No time bins meet the current coverage threshold. Try lowering coverage or increasing the time bin."
+        else:
+            message = "No observations are available for the selected air-quality metric."
         if json_request:
             return jsonify(
                 {
@@ -1061,7 +1073,7 @@ def map_workspace():
                     "selected_time": None,
                     "distance_options_km": [],
                     "selected_distance_km": config.ADJACENCY_DISTANCE_THRESHOLD_KM,
-                    "message": "No time bins meet the current coverage threshold.",
+                    "message": message,
                 }
             )
         return render_template(
@@ -1069,6 +1081,8 @@ def map_workspace():
             full_bleed=True,
             bin_code=bin_code,
             bin_options=config.BIN_OPTIONS,
+            air_metric_options=air_metric_options,
+            selected_air_metric=selected_air_metric,
             coverage_threshold=coverage_threshold,
             coverage_options=config.COVERAGE_THRESHOLDS,
             method=method,
@@ -1080,7 +1094,7 @@ def map_workspace():
             time_options=[],
             selected_time=None,
             workspace_payload={},
-            message="No time bins meet the current coverage threshold.",
+            message=message,
         )
 
     selected_time = request.args.get("time")
