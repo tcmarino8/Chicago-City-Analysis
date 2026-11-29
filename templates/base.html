@@ -36,13 +36,13 @@
 
       .workspace-shell {
         position: relative;
-        min-height: calc(100vh - 120px);
+        min-height: 100vh;
         background: #070b13;
       }
       .workspace-controls {
         position: absolute;
         z-index: 20;
-        top: 62px;
+        top: 54px;
         left: 14px;
         right: 14px;
         display: flex;
@@ -58,11 +58,8 @@
       }
       .workspace-controls.is-collapsed { opacity: 0; visibility: hidden; pointer-events: none; transform: translateY(-8px); }
       .workspace-tabbar {
-        position: absolute;
+        position: relative;
         z-index: 24;
-        top: 12px;
-        left: 14px;
-        right: 14px;
         display: flex;
         align-items: center;
         gap: 7px;
@@ -70,7 +67,7 @@
         padding: 5px 6px;
         overflow-x: auto;
         border: 1px solid #263751;
-        border-radius: 10px;
+        border-radius: 0;
         background: rgba(8, 14, 24, 0.9);
         box-shadow: 0 6px 24px rgba(0,0,0,.2);
         backdrop-filter: blur(10px);
@@ -98,7 +95,7 @@
       .tab-menu-panel {
         position: absolute;
         z-index: 25;
-        top: 56px;
+        top: 50px;
         left: 14px;
         right: 14px;
         border: 1px solid #2f405c;
@@ -151,8 +148,29 @@
         border-radius: 6px;
         padding: 0.38rem 0.48rem;
       }
-      .map-stage { position: relative; width: 100%; height: calc(100vh - 120px); }
+      .map-stage { position: relative; width: 100%; height: calc(100vh - 52px); }
       .workspace-map { width: 100%; height: 100%; }
+      .map-zoom-controls {
+        position: absolute;
+        z-index: 15;
+        left: 14px;
+        top: 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .map-zoom-controls button {
+        width: 42px;
+        height: 42px;
+        padding: 0;
+        border: 1px solid #536781;
+        background: rgba(8, 14, 24, .92);
+        color: #fff;
+        font-size: 1.5rem;
+        line-height: 1;
+      }
+      .map-zoom-controls button:hover { background: #29486f; }
+      .map-zoom-controls button:disabled { opacity: .5; cursor: not-allowed; }
       .mode-switch { display: flex; align-items: center; gap: 4px; }
       .mode-btn, .arrow-btn {
         background: rgba(29, 43, 63, 0.96);
@@ -163,18 +181,12 @@
       }
       .mode-btn.active { background: #2f8cff; border-color: #2f8cff; color: #fff; }
       .overlay-panel {
-        position: absolute;
-        right: 14px;
-        top: 92px;
-        width: min(340px, calc(100vw - 28px));
-        max-height: calc(100vh - 220px);
-        overflow: auto;
-        border-radius: 10px;
-        background: rgba(8, 14, 24, 0.78);
+        box-sizing: border-box;
+        width: 100%;
+        background: rgba(10, 14, 22, 0.96);
         color: #e7ebf3;
-        border: 1px solid #2f405c;
-        padding: 12px;
-        z-index: 20;
+        border-top: 1px solid #2f405c;
+        padding: 1rem 1.5rem 1.5rem;
       }
       .overlay-panel.is-hidden { display: none; }
       .overlay-panel h3 { margin: 0 0 6px 0; font-size: 1rem; }
@@ -182,6 +194,10 @@
       .overlay-panel ul { margin: 0; padding-left: 1rem; }
       .overlay-panel li { margin-bottom: 0.25rem; }
       .overlay-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+      .workspace-weather-section { margin-top: 1.5rem; }
+      .workspace-weather-section h4 { margin: 0 0 .75rem; }
+      .workspace-weather-section p { margin: 0 0 .75rem; color: #c0c9dc; }
+      .workspace-weather-section th { background: #1d2b3f; }
       .data-status { display: inline-flex; align-items: center; gap: 5px; margin-bottom: 8px; font-size: 0.7rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; }
       .data-status::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #98a2b3; }
       .data-status.good::before { background: #37d67a; box-shadow: 0 0 8px rgba(55,214,122,.55); }
@@ -274,22 +290,20 @@
         .workspace-controls.is-collapsed { display: none; }
         .workspace-controls .control-group { min-width: 110px; flex: 1 1 130px; }
         .map-stage { height: 72dvh; min-height: 430px; }
-        .overlay-panel { top: auto; bottom: 12px; right: 12px; left: 12px; width: auto; max-height: 44%; }
-        .report-trend { display: none; }
         .mode-switch { flex-wrap: wrap; }
         .floating-message { right: 14px; }
       }
     </style>
   </head>
   <body class="{% if full_bleed %}dark-shell full-bleed{% endif %}">
-    <header>
+    {% if not full_bleed %}<header>
       <h1>Chicago AQI Sensor Network</h1>
       <nav>
         {% for label, endpoint in nav_links %}
           <a href="{{ url_for(endpoint) }}">{{ label }}</a>
         {% endfor %}
       </nav>
-    </header>
+    </header>{% endif %}
     <main>
       {% block content %}{% endblock %}
     </main>

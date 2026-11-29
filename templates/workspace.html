@@ -157,16 +157,9 @@
 
   <div class="map-stage">
     <div id="workspace-map" class="workspace-map"></div>
-
-    <div class="overlay-panel is-hidden" id="overlay-panel">
-      <div class="overlay-heading">
-        <h3 id="overlay-title">Air Quality Overlay</h3>
-        <span id="data-status" class="data-status warning">Checking source</span>
-      </div>
-      <p class="overlay-time" id="overlay-time"></p>
-      <div id="report-kpis" class="report-kpis"></div>
-      <div id="report-trend" class="report-trend"></div>
-      <ul id="overlay-stats"></ul>
+    <div class="map-zoom-controls" role="group" aria-label="Map zoom">
+      <button type="button" id="zoom-in" aria-label="Zoom in" title="Zoom in" disabled>+</button>
+      <button type="button" id="zoom-out" aria-label="Zoom out" title="Zoom out" disabled>−</button>
     </div>
 
     <div class="help-popover" id="help-popover" hidden></div>
@@ -176,15 +169,18 @@
     {% endif %}
   </div>
 
-  <section id="variance-section" class="variance-section" hidden>
-    <h3>Sensor variance over time</h3>
-    <p id="variance-message" aria-live="polite"></p>
-    <div id="variance-chart"></div>
-  </section>
-
-  <section class="workspace-weather-section" id="weather-section" style="padding: 1rem 1.5rem 1.5rem; background: rgba(10,14,22,0.92); color: #eef3ff; border-top: 1px solid rgba(255,255,255,0.08);">
-    <h3 style="margin: 0 0 0.75rem;">Weather Stations</h3>
-    <p id="weather-table-message" style="margin: 0 0 0.75rem; color: #c0c9dc;">Switch to Weather mode to load live NOAA station observations.</p>
+  <section class="overlay-panel is-hidden" id="overlay-panel" aria-labelledby="overlay-title">
+    <div class="overlay-heading">
+      <h3 id="overlay-title">Air Quality Overlay</h3>
+      <span id="data-status" class="data-status warning">Checking source</span>
+    </div>
+    <p class="overlay-time" id="overlay-time"></p>
+    <div id="report-kpis" class="report-kpis"></div>
+    <div id="report-trend" class="report-trend"></div>
+    <ul id="overlay-stats"></ul>
+    <div class="workspace-weather-section" id="weather-section" hidden>
+    <h4>Weather Stations</h4>
+    <p id="weather-table-message">Switch to Weather mode to load live NOAA station observations.</p>
     <div style="overflow-x: auto;">
       <table id="weather-table" style="width: 100%; border-collapse: collapse; display: none;">
         <thead>
@@ -203,6 +199,13 @@
         <tbody id="weather-table-body"></tbody>
       </table>
     </div>
+    </div>
+  </section>
+
+  <section id="variance-section" class="variance-section" hidden>
+    <h3>Sensor variance over time</h3>
+    <p id="variance-message" aria-live="polite"></p>
+    <div id="variance-chart"></div>
   </section>
 </div>
 
@@ -273,6 +276,19 @@
     const metricMin = Number.isFinite(metricRange.min) ? metricRange.min : 0;
     const metricMax = Number.isFinite(metricRange.max) ? metricRange.max : 100;
     const metricCmax = metricMax > metricMin ? metricMax : (metricMin + 1);
+    const bottomColorbar = (title, y = 0.02) => ({
+      title: { text: title, side: 'top' },
+      orientation: 'h',
+      x: 0.5,
+      xanchor: 'center',
+      y,
+      yanchor: 'bottom',
+      len: 0.6,
+      thickness: 10,
+      bgcolor: 'rgba(18,18,18,0.75)',
+      tickfont: { color: '#e7e7e7' },
+      titlefont: { color: '#e7e7e7' },
+    });
 
     const explorerTrace = {
       type: 'scattermapbox',
@@ -289,7 +305,7 @@
         cmin: metricMin,
         cmax: metricCmax,
         showscale: true,
-        colorbar: { title: airMetricLabel, bgcolor: 'rgba(18,18,18,0.65)', tickfont: { color: '#e7e7e7' }, titlefont: { color: '#e7e7e7' } },
+        colorbar: bottomColorbar(airMetricLabel),
         line: { width: 1, color: '#202020' },
         opacity: uptime.map(p => p.opacity ?? (p.is_observing ? 0.95 : 0.22))
       },
@@ -329,7 +345,7 @@
         cmin: metricMin,
         cmax: metricCmax,
         showscale: true,
-        colorbar: { title: airMetricLabel, bgcolor: 'rgba(18,18,18,0.65)', tickfont: { color: '#e7e7e7' }, titlefont: { color: '#e7e7e7' } },
+        colorbar: bottomColorbar(airMetricLabel),
         line: { width: 1, color: '#111' },
         opacity: networkNodes.map(p => p.opacity ?? (p.is_observing ? 0.9 : 0.28))
       },
@@ -351,7 +367,7 @@
         reversescale: false,
         showscale: true,
         opacity: 0.45,
-        colorbar: { title: `Interpolated ${airMetricLabel}`, bgcolor: 'rgba(18,18,18,0.65)', tickfont: { color: '#e7e7e7' }, titlefont: { color: '#e7e7e7' } }
+        colorbar: bottomColorbar(`Interpolated ${airMetricLabel}`)
       },
       visible: false,
       name: 'Linear Interpolation Grid'
@@ -380,7 +396,7 @@
         color: energyPoints.map(p => p.value ?? 0),
         colorscale: 'Turbo',
         showscale: true,
-        colorbar: { title: 'Energy Metric', bgcolor: 'rgba(18,18,18,0.65)', tickfont: { color: '#e7e7e7' }, titlefont: { color: '#e7e7e7' } },
+        colorbar: bottomColorbar('Energy Metric'),
         line: { width: 1, color: '#111' },
         opacity: 0.68,
       },
@@ -399,7 +415,7 @@
       text: censusOverlay.hover || [],
       hovertemplate: '%{text}<extra></extra>',
       showscale: true,
-      colorbar: { title: 'Census Metric', bgcolor: 'rgba(18,18,18,0.65)', tickfont: { color: '#e7e7e7' }, titlefont: { color: '#e7e7e7' } },
+      colorbar: bottomColorbar('Census Metric'),
       visible: false,
       name: 'Census Tracts',
       zmin: 0
@@ -424,7 +440,7 @@
         color: weatherPoints.map(p => p.temperature_f ?? 0),
         colorscale: 'Bluered',
         showscale: true,
-        colorbar: { title: 'Temp °F', bgcolor: 'rgba(18,18,18,0.65)', tickfont: { color: '#e7e7e7' }, titlefont: { color: '#e7e7e7' } },
+        colorbar: bottomColorbar('Temp °F', 0.15),
         line: { width: 1, color: '#111' },
         opacity: 0.9,
       },
@@ -451,10 +467,32 @@
       uirevision: 'persistent-map'
     };
 
-    Plotly.newPlot('workspace-map', [explorerTrace, networkEdgeTrace, networkNodeTrace, interpolationTrace, weatherTrace, streetTrace, energyTrace, censusTrace], layout, {
+    const mapElement = document.getElementById('workspace-map');
+    const zoomIn = document.getElementById('zoom-in');
+    const zoomOut = document.getElementById('zoom-out');
+    Plotly.newPlot(mapElement, [explorerTrace, networkEdgeTrace, networkNodeTrace, interpolationTrace, weatherTrace, streetTrace, energyTrace, censusTrace], layout, {
       displayModeBar: true,
-      responsive: true
+      responsive: true,
+      scrollZoom: true
+    }).then(() => {
+      zoomIn.disabled = false;
+      zoomOut.disabled = false;
+      applyMode(activeMode, activeAqiView);
+    }).catch(error => {
+      document.getElementById('overlay-stats').textContent = `Map could not be loaded: ${error.message}`;
+      document.getElementById('overlay-panel').classList.remove('is-hidden');
     });
+
+    function zoomMap(delta) {
+      const currentZoom = mapElement._fullLayout.mapbox.zoom;
+      const zoom = Math.max(0, Math.min(22, currentZoom + delta));
+      Plotly.relayout(mapElement, { 'mapbox.zoom': zoom }).catch(error => {
+        document.getElementById('overlay-stats').textContent = `Map zoom failed: ${error.message}`;
+        document.getElementById('overlay-panel').classList.remove('is-hidden');
+      });
+    }
+    zoomIn.addEventListener('click', () => zoomMap(1));
+    zoomOut.addEventListener('click', () => zoomMap(-1));
 
     const statsEl = document.getElementById('overlay-stats');
     const titleEl = document.getElementById('overlay-title');
@@ -706,7 +744,7 @@
         titleEl.textContent = titles[mode] || 'Overlay';
       }
       overlayPanel.classList.toggle('is-hidden', !showDetails);
-      weatherSection.style.display = showDetails ? '' : 'none';
+      weatherSection.hidden = mode !== 'weather';
       timeEl.textContent = payload.time ? `Selected: ${payload.time}` : 'No compatible time slice';
       statsEl.innerHTML = '';
       const showReport = mode === 'explorer' && activeAqiView === 'sensors';
@@ -1057,6 +1095,7 @@
       detailsToggle.setAttribute('aria-expanded', String(showDetails));
       detailsToggle.textContent = showDetails ? 'Hide details' : 'Show details';
       applyMode(activeMode, activeAqiView);
+      if (showDetails) overlayPanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
     });
     filterToggle.addEventListener('click', () => {
       const form = document.getElementById('workspace-form');
@@ -1075,8 +1114,6 @@
       const i = modeOrder.indexOf(activeMode);
       applyMode(modeOrder[(i + 1) % modeOrder.length]);
     });
-
-    applyMode(activeMode, activeAqiView);
 
     const form = document.getElementById('workspace-form');
     const workspaceShell = document.querySelector('.workspace-shell');
