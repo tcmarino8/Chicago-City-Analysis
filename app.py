@@ -20,6 +20,9 @@ try:
 except Exception:  # pragma: no cover - optional dependency
     ox = None
 
+if ox is not None and os.getenv("VERCEL"):
+    ox.settings.use_cache = False
+
 from core import config, geo_utils, weather_fetcher
 import data_intake
 import interpolation_models
@@ -898,7 +901,6 @@ def _interpolation_stats(result: interpolation_models.InterpolationResult, metri
     ]
 
 
-@lru_cache(maxsize=1)
 def _build_street_overlay(place_name: str = STREET_MAP_PLACE_NAME) -> dict[str, object]:
     if ox is None:
         return {
@@ -909,9 +911,9 @@ def _build_street_overlay(place_name: str = STREET_MAP_PLACE_NAME) -> dict[str, 
         }
 
     try:
-        graph = ox.graph_from_place(place_name, network_type="drive")
-        edges = ox.graph_to_gdfs(graph, nodes=False, edges=True)
+        return _load_street_overlay(place_name)
     except Exception as exc:
+        app.logger.exception("Failed to load street network for %s", place_name)
         return {
             "available": False,
             "lat": [],
@@ -919,6 +921,13 @@ def _build_street_overlay(place_name: str = STREET_MAP_PLACE_NAME) -> dict[str, 
             "summary": [f"Street map unavailable: {exc}"],
         }
 
+
+@lru_cache(maxsize=1)
+def _load_street_overlay(place_name: str) -> dict[str, object]:
+    if ox is None:
+        raise RuntimeError("osmnx is required to load the street network")
+    graph = ox.graph_from_place(place_name, network_type="drive")
+    edges = ox.graph_to_gdfs(graph, nodes=False, edges=True)
     lat: list[float | None] = []
     lon: list[float | None] = []
     edge_segments = 0
@@ -972,8 +981,6 @@ def _build_network_overlay(
     nodes = []
     edges = []
     node_df = df_points[["sensor_name", "latitude", "longitude", "aqi_value", "is_observing"]].copy()
-    node_df["aqi_value"] = node_df["aqi_value"].where(node_df["aqi_value"].notna(), None)
-
     for row in node_df.itertuples(index=False):
         is_observing = bool(row.is_observing)
         if not show_all_points and not is_observing:
@@ -983,7 +990,7 @@ def _build_network_overlay(
                 "sensor_name": row.sensor_name,
                 "latitude": float(row.latitude),
                 "longitude": float(row.longitude),
-                "aqi_value": None if row.aqi_value is None else float(row.aqi_value),
+                "aqi_value": None if pd.isna(row.aqi_value) else float(row.aqi_value),
                 "is_observing": is_observing,
                 "opacity": 0.28 if (show_all_points and not is_observing) else 0.9,
             }

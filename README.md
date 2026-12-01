@@ -38,7 +38,7 @@ This folder is now configured for Vercel serverless deployment.
 - In the workspace, use the timestamp arrows to navigate all bins with observations. Coverage is a warning threshold, not a navigation filter. Use Set start and Set end followed by Compare to graph population variance across sensor averages for all available bins between the endpoints, including both endpoints. Variance is in squared metric units; hover over a point to see its sensor count. Changing the metric or time-bin size clears the selection.
 - Use the map's plus and minus buttons or the mouse wheel to zoom. Views, details, and filters are available in the workspace bar at the top; color scales float along the bottom of the map. Details appear below the map by default, including the station table in Weather view. On desktop, scroll within the details section to see longer reports; on mobile, scroll the page.
 - Weather, Census, and energy layers call their public APIs on demand.
-- Street network data is fetched on demand from OpenStreetMap through OSMnx.
+- Street network data is fetched on demand from OpenStreetMap through OSMnx. Vercel disables OSMnx's disk cache because the deployment filesystem is read-only; successfully loaded networks are cached in the active process.
 - Set `AIR_DATA_PREFER_LIVE=true` to test API-first loading locally. Leave it unset to use the local cache.
 
 The workspace reports whether the active data is live, cached fallback, or bundled cache. Vercel's filesystem is ephemeral, so the cron refresh updates the active serverless instance's memory; every cold start still performs a direct Socrata refresh.

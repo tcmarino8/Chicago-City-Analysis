@@ -1,3 +1,4 @@
+import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -100,6 +101,18 @@ class WorkspaceAirDataTests(unittest.TestCase):
         self.assertIsNone(body["message"])
         self.assertEqual(body["selected_time"], "2024-01-02T00:00:00")
         self.assertEqual(body["workspace_payload"]["air_config"]["selected_metric"], "other_metric")
+
+    def test_network_with_inactive_sensors_returns_valid_json(self):
+        app.PREPARED = self.prepared_data()
+        response = self.client.get("/workspace?format=json&mode=network&show_all=1&bin=12h")
+
+        def reject_nonfinite(value):
+            raise ValueError(f"Invalid JSON number: {value}")
+
+        body = json.loads(response.get_data(as_text=True), parse_constant=reject_nonfinite)
+        nodes = body["workspace_payload"]["network_overlay"]["nodes"]
+        self.assertEqual(len(nodes), 2)
+        self.assertIsNone(next(node for node in nodes if not node["is_observing"])["aqi_value"])
 
     def test_load_failure_is_not_reported_as_coverage(self):
         with patch.object(data_intake, "get_prepared_data", side_effect=RuntimeError("test failure")) as loader:
