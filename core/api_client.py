@@ -75,13 +75,13 @@ def load_data(
     refresh: bool = False,
     cache_path: str | Path = config.CACHE_CSV,
     prefer_live: bool | None = None,
+    fallback_to_cache: bool = True,
     **fetch_kwargs,
 ) -> pd.DataFrame:
-    """Read live Socrata data first in production, with a resilient cache fallback."""
+    """Read live Socrata data first, with an optional cache fallback."""
     cache_file = Path(cache_path)
     if prefer_live is None:
-        live_setting = os.getenv(config.PREFER_LIVE_DATA_ENV_VAR, "").strip().lower()
-        prefer_live = live_setting in {"1", "true", "yes", "on"} or bool(os.getenv("VERCEL"))
+        prefer_live = True
 
     if prefer_live or refresh:
         fetch_kwargs.setdefault("order", f"{config.DEFAULT_TIME_COLUMN} DESC")
@@ -97,7 +97,7 @@ def load_data(
                 df.to_csv(cache_file, index=False)
             return df
         except Exception as exc:
-            if not (use_cache and cache_file.exists()):
+            if not (fallback_to_cache and use_cache and cache_file.exists()):
                 raise RuntimeError(f"Live Socrata request failed and no local cache is available: {exc}") from exc
             df = pd.read_csv(cache_file)
             df.attrs["source"] = "cache-fallback"

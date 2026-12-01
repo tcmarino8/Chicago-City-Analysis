@@ -664,12 +664,14 @@
 
       const status = report.data_status || {};
       dataStatusEl.className = `data-status ${status.tone || 'warning'}`;
-      dataStatusEl.textContent = status.label || 'Source unknown';
+      dataStatusEl.textContent = status.warning ? `${status.label || 'Unavailable'} - live refresh failed` : (status.label || 'Source unknown');
+      dataStatusEl.title = status.warning ? 'Live air-quality data could not be refreshed; showing the last available observations' : '';
       if (status.latest_age_hours != null) {
         const ageDays = Math.floor(status.latest_age_hours / 24);
-        dataStatusEl.title = ageDays > 0
+        const ageText = ageDays > 0
           ? `Latest observation is ${ageDays} day${ageDays === 1 ? '' : 's'} old`
           : `Latest observation is ${Math.max(1, Math.floor(status.latest_age_hours))} hours old`;
+        dataStatusEl.title = [dataStatusEl.title, ageText].filter(Boolean).join('. ');
       }
 
       if (!visible) {
@@ -1247,7 +1249,7 @@
       }
     }
 
-    async function refreshWorkspace(initial = false) {
+    async function refreshWorkspace(initial = false, automatic = false) {
       if (!initial) {
         if (updateController) updateController.abort();
         updateController = new AbortController();
@@ -1257,6 +1259,9 @@
       if (!initial) {
         params.set('mode', activeMode);
         params.set('aqi_view', activeAqiView);
+        if (automatic && timeOptions.length && timeInput.value === timeOptions[timeOptions.length - 1].value) {
+          params.delete('time');
+        }
       }
       params.set('format', 'json');
       if (airDataLoaded) workspaceShell.classList.add('workspace-updating');
@@ -1375,6 +1380,7 @@
     }
 
     workspaceRetry.addEventListener('click', () => refreshWorkspace());
+    window.setInterval(() => refreshWorkspace(false, true), payload.air_refresh_interval_seconds * 1000);
     form.addEventListener('submit', event => {
       event.preventDefault();
       refreshWorkspace();

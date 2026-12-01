@@ -33,15 +33,16 @@ This folder is now configured for Vercel serverless deployment.
 ### Data freshness
 
 - The workspace renders its map and controls before air-quality observations are fetched and processed. A loading message appears until the data is ready; use Retry if loading fails. Other overlays continue to load on demand.
+- Air-quality requests use live Socrata data by default, both locally and on Vercel. Each active server process refreshes its observations on the first request after one hour; an open workspace also checks hourly. If the selected timestamp is the latest available, it advances to the latest observation after a refresh.
+- If a refresh fails, the workspace keeps the last available in-memory observations, or uses the bundled cache on a cold start, and displays a cached-fallback warning. It retries on a subsequent data request after five minutes. If no data is available, the workspace reports an error instead.
 - If Socrata is unavailable and no cache is present, the app stays up and returns an empty/null air-data state rather than failing function invocation.
 - If air-quality data cannot be loaded, the workspace shows an unavailable-data message; check the server logs for the cause. The initial data request can still be slow on a cold start.
 - In the workspace, use the timestamp arrows to navigate all bins with observations. Coverage is a warning threshold, not a navigation filter. Use Set start and Set end followed by Compare to graph population variance across sensor averages for all available bins between the endpoints, including both endpoints. Variance is in squared metric units; hover over a point to see its sensor count. Changing the metric or time-bin size clears the selection.
 - Use the map's plus and minus buttons or the mouse wheel to zoom. Views, details, and filters are available in the workspace bar at the top; color scales float along the bottom of the map. Details appear below the map by default, including the station table in Weather view. On desktop, scroll within the details section to see longer reports; on mobile, scroll the page.
 - Weather, Census, and energy layers call their public APIs on demand.
 - Street network data is fetched on demand from OpenStreetMap through OSMnx. Vercel disables OSMnx's disk cache because the deployment filesystem is read-only; successfully loaded networks are cached in the active process.
-- Set `AIR_DATA_PREFER_LIVE=true` to test API-first loading locally. Leave it unset to use the local cache.
 
-The workspace reports whether the active data is live, cached fallback, or bundled cache. Vercel's filesystem is ephemeral, so the cron refresh updates the active serverless instance's memory; every cold start still performs a direct Socrata refresh.
+The workspace reports whether the active data is live or cached fallback. "Live" means fetched from Socrata; the newest observation may itself be older. Vercel's filesystem is ephemeral, so refreshes affect only the active serverless instance; every cold start performs a direct Socrata request.
 
 ### Daily Data Refresh (Vercel Cron)
 

@@ -1,4 +1,5 @@
 import json
+import time
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -40,12 +41,23 @@ class SocrataLoadingTests(unittest.TestCase):
         self.assertEqual(frame.attrs["source_warning"], "offline")
         self.assertEqual(len(frame), 1)
 
+    def test_default_prefers_live_even_when_cache_exists(self):
+        with TemporaryDirectory() as directory:
+            cache_path = Path(directory) / "cache.csv"
+            pd.DataFrame([{"time": "old"}]).to_csv(cache_path, index=False)
+            with patch.object(api_client, "fetch_dataframe", return_value=pd.DataFrame([{"time": "new"}])) as fetch:
+                frame = api_client.load_data(cache_path=cache_path)
+        fetch.assert_called_once()
+        self.assertEqual(frame.iloc[0]["time"], "new")
+        self.assertEqual(frame.attrs["source"], "live")
+
 
 class WorkspaceAirDataTests(unittest.TestCase):
     def setUp(self):
         self.state = [
             patch.object(app, "PREPARED", app._empty_prepared_data()),
             patch.object(app, "AIR_DATA_LOAD_ERROR", None),
+            patch.object(app, "AIR_DATA_LAST_ATTEMPT", None),
             patch.object(app, "MAP_CENTER", dict(app.DEFAULT_MAP_CENTER)),
             patch.object(app, "WORKSPACE_BBOX", app.WORKSPACE_BBOX),
         ]
@@ -75,6 +87,73 @@ class WorkspaceAirDataTests(unittest.TestCase):
             source="live",
         )
 
+    def use_prepared_data(self, prepared):
+        app.PREPARED = prepared
+        app.AIR_DATA_LAST_ATTEMPT = time.monotonic()
+
+    def test_refreshes_after_one_hour_and_invalidates_aggregates(self):
+        first = self.prepared_data()
+        second = self.prepared_data()
+        second.time_series.loc[1, "aqi_value"] = 42.0
+        with patch.object(app, "time") as clock, \
+                patch.object(data_intake, "get_prepared_data", side_effect=[first, second]) as loader:
+            clock.monotonic.return_value = 100.0
+            app._ensure_air_data_loaded()
+            app.get_aggregated("12h")
+            clock.monotonic.return_value = 3699.0
+            app._ensure_air_data_loaded()
+            self.assertEqual(loader.call_count, 1)
+            clock.monotonic.return_value = 3700.0
+            app._ensure_air_data_loaded()
+            self.assertEqual(loader.call_count, 2)
+            self.assertTrue(loader.call_args.kwargs["refresh"])
+            self.assertFalse(loader.call_args.kwargs["fallback_to_cache"])
+            self.assertEqual(app.get_aggregated("12h").iloc[-1]["aqi_value"], 42.0)
+
+    def test_failed_refresh_keeps_last_data_with_warning_and_retries(self):
+        first = self.prepared_data()
+        with patch.object(app, "time") as clock, \
+                patch.object(data_intake, "get_prepared_data", side_effect=[first, RuntimeError("offline"), first]) as loader:
+            clock.monotonic.return_value = 100.0
+            app._ensure_air_data_loaded()
+            clock.monotonic.return_value = 3700.0
+            with self.assertLogs(app.app.logger, level="ERROR"):
+                result = app._ensure_air_data_loaded()
+            self.assertIs(result, first)
+            self.assertEqual(app._air_data_status()["label"], "Cached fallback")
+            self.assertEqual(app._air_data_status()["warning"], "offline")
+            clock.monotonic.return_value = 3999.0
+            app._ensure_air_data_loaded()
+            self.assertEqual(loader.call_count, 2)
+            clock.monotonic.return_value = 4000.0
+            app._ensure_air_data_loaded()
+            self.assertEqual(loader.call_count, 3)
+            self.assertEqual(app._air_data_status()["label"], "Live Socrata")
+
+    def test_workspace_defaults_to_latest_observation(self):
+        with patch.object(data_intake, "get_prepared_data", return_value=self.prepared_data()):
+            response = self.client.get("/workspace?format=json&bin=12h")
+        self.assertEqual(response.get_json()["selected_time"], "2024-01-02T00:00:00")
+
+    def test_refresh_endpoint_reports_live_failure(self):
+        self.use_prepared_data(self.prepared_data())
+        with patch.dict("os.environ", {"CRON_SECRET": "test-secret"}), \
+                patch.object(data_intake, "get_prepared_data", side_effect=RuntimeError("offline")), \
+                self.assertLogs(app.app.logger, level="ERROR"):
+            response = self.client.post("/internal/refresh-air-data", headers={"Authorization": "Bearer test-secret"})
+        self.assertEqual(response.status_code, 503)
+        self.assertFalse(response.get_json()["ok"])
+        self.assertEqual(app._air_data_status()["label"], "Cached fallback")
+
+    def test_cron_get_requires_auth_and_forces_refresh(self):
+        with patch.dict("os.environ", {"CRON_SECRET": "test-secret"}), \
+                patch.object(data_intake, "get_prepared_data", return_value=self.prepared_data()) as loader:
+            self.assertEqual(self.client.get("/internal/refresh-air-data").status_code, 401)
+            response = self.client.get("/internal/refresh-air-data", headers={"Authorization": "Bearer test-secret"})
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.get_json()["ok"])
+        self.assertTrue(loader.call_args.kwargs["refresh"])
+
     def test_workspace_shell_does_not_load_air_data(self):
         with patch.object(data_intake, "get_prepared_data", side_effect=AssertionError("unexpected load")) as loader:
             response = self.client.get("/workspace", query_string={
@@ -103,7 +182,7 @@ class WorkspaceAirDataTests(unittest.TestCase):
         self.assertEqual(body["workspace_payload"]["air_config"]["selected_metric"], "other_metric")
 
     def test_network_with_inactive_sensors_returns_valid_json(self):
-        app.PREPARED = self.prepared_data()
+        self.use_prepared_data(self.prepared_data())
         response = self.client.get("/workspace?format=json&mode=network&show_all=1&bin=12h")
 
         def reject_nonfinite(value):
@@ -147,7 +226,7 @@ class WorkspaceAirDataTests(unittest.TestCase):
         self.assertIn("Warning: coverage below threshold", result.get_json()["workspace_payload"]["uptime_stats"])
 
     def test_missing_metric_values_do_not_count_toward_coverage(self):
-        app.PREPARED = self.prepared_data()
+        self.use_prepared_data(self.prepared_data())
         options = app._time_options("12h", 0, "other_metric")
         self.assertEqual([option["value"] for option in options], ["2024-01-02T00:00:00"])
 
@@ -162,10 +241,10 @@ class WorkspaceAirDataTests(unittest.TestCase):
                     "latitude": 41.8, "longitude": -87.6, "aqi_value": float(value),
                 })
         frame = pd.DataFrame(rows)
-        app.PREPARED = data_intake.PreparedData(
+        self.use_prepared_data(data_intake.PreparedData(
             time_series=frame,
             sensor_catalog=frame.drop_duplicates("sensor_name")[["sensor_name", "latitude", "longitude"]],
-        )
+        ))
         response = self.client.get("/workspace/variance", query_string={
             "bin": "1h", "aq_metric": "aqi_value",
             "start": "2024-01-01T05:00:00", "end": "2024-01-01T00:00:00", "coverage": "1",
@@ -179,7 +258,7 @@ class WorkspaceAirDataTests(unittest.TestCase):
         self.assertEqual([p["sensor_count"] for p in result["points"]], [2, 2, 1, 2, 2, 2])
 
     def test_variance_rejects_invalid_endpoints_and_filters(self):
-        app.PREPARED = self.prepared_data()
+        self.use_prepared_data(self.prepared_data())
         for query in (
             {"bin": "bad"},
             {"bin": "12h", "aq_metric": "bad"},
@@ -196,10 +275,10 @@ class WorkspaceAirDataTests(unittest.TestCase):
             "longitude": [-87.6] * 4,
             "aqi_value": [0.0, 0.0, 6.0, 4.0],
         })
-        app.PREPARED = data_intake.PreparedData(
+        self.use_prepared_data(data_intake.PreparedData(
             time_series=frame,
             sensor_catalog=frame.drop_duplicates("sensor_name")[["sensor_name", "latitude", "longitude"]],
-        )
+        ))
         response = self.client.get("/workspace/variance", query_string={
             "bin": "1h", "start": "2024-01-01T00:00:00", "end": "2024-01-01T00:00:00",
         })

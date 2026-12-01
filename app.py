@@ -5,6 +5,8 @@ from copy import deepcopy
 from datetime import datetime, timezone
 from functools import lru_cache
 import os
+from threading import RLock
+import time
 
 import networkx as nx
 import numpy as np
@@ -64,13 +66,20 @@ def _runtime_state_from_prepared(prepared: data_intake.PreparedData) -> tuple[di
 
 
 def _reload_air_data(refresh: bool) -> data_intake.PreparedData:
-    global PREPARED, MAP_CENTER, WORKSPACE_BBOX
+    global PREPARED, MAP_CENTER, WORKSPACE_BBOX, AIR_DATA_LAST_ATTEMPT, AIR_DATA_LOAD_ERROR
 
-    prepared = data_intake.get_prepared_data(refresh=refresh)
+    prepared = data_intake.get_prepared_data(
+        refresh=refresh,
+        fallback_to_cache=PREPARED.time_series.empty,
+    )
+    if prepared.time_series.empty and not PREPARED.time_series.empty:
+        raise RuntimeError("The live air-quality response contained no usable observations.")
     map_center, bbox = _runtime_state_from_prepared(prepared)
     PREPARED = prepared
     MAP_CENTER = map_center
     WORKSPACE_BBOX = bbox
+    AIR_DATA_LAST_ATTEMPT = time.monotonic()
+    AIR_DATA_LOAD_ERROR = None
 
     aggregated_fn = globals().get("get_aggregated")
     if aggregated_fn is not None:
@@ -90,25 +99,24 @@ def _empty_prepared_data() -> data_intake.PreparedData:
 
 
 def _ensure_air_data_loaded(refresh: bool = False) -> data_intake.PreparedData:
-    global PREPARED, MAP_CENTER, WORKSPACE_BBOX, AIR_DATA_LOAD_ERROR
+    global AIR_DATA_LOAD_ERROR, AIR_DATA_LAST_ATTEMPT
 
-    should_load = refresh or PREPARED.time_series.empty
-    if not should_load:
-        return PREPARED
+    with AIR_DATA_LOCK:
+        interval = (
+            config.AIR_DATA_RETRY_INTERVAL_SECONDS
+            if AIR_DATA_LOAD_ERROR or PREPARED.source == "cache-fallback" or PREPARED.time_series.empty
+            else config.AIR_DATA_REFRESH_INTERVAL_SECONDS
+        )
+        if not refresh and AIR_DATA_LAST_ATTEMPT is not None and time.monotonic() - AIR_DATA_LAST_ATTEMPT < interval:
+            return PREPARED
 
-    try:
-        AIR_DATA_LOAD_ERROR = None
-        return _reload_air_data(refresh=refresh)
-    except Exception as exc:
-        app.logger.exception("Failed to load air-quality data")
-        PREPARED = _empty_prepared_data()
-        MAP_CENTER = dict(DEFAULT_MAP_CENTER)
-        WORKSPACE_BBOX = geo_utils.BoundingBox(41.5, 42.2, -88.0, -87.2)
-        AIR_DATA_LOAD_ERROR = str(exc)
-        aggregated_fn = globals().get("get_aggregated")
-        if aggregated_fn is not None:
-            aggregated_fn.cache_clear()
-        return PREPARED
+        try:
+            return _reload_air_data(refresh=True)
+        except Exception as exc:
+            app.logger.exception("Failed to load air-quality data")
+            AIR_DATA_LAST_ATTEMPT = time.monotonic()
+            AIR_DATA_LOAD_ERROR = str(exc)
+            return PREPARED
 
 
 def _provided_refresh_secret() -> str:
@@ -140,6 +148,8 @@ PREPARED = _empty_prepared_data()
 MAP_CENTER = dict(DEFAULT_MAP_CENTER)
 WORKSPACE_BBOX = geo_utils.BoundingBox(41.5, 42.2, -88.0, -87.2)
 AIR_DATA_LOAD_ERROR: str | None = None
+AIR_DATA_LAST_ATTEMPT: float | None = None
+AIR_DATA_LOCK = RLock()
 WORKSPACE_METHOD_OPTIONS = [("Linear", "linear"), ("IDW", "idw"), ("Kriging", "kriging")]
 STREET_MAP_PLACE_NAME = "Chicago, Illinois, USA"
 CHICAGO_OPENDATA_DOMAIN = "data.cityofchicago.org"
@@ -768,7 +778,10 @@ def _air_data_status() -> dict[str, object]:
             latest_time = latest_time.tz_localize(timezone.utc)
         latest_age_hours = max(0.0, (now - latest_time.to_pydatetime()).total_seconds() / 3600.0)
     source = PREPARED.source
-    if source == "live":
+    if AIR_DATA_LOAD_ERROR:
+        label = "Cached fallback"
+        tone = "warning"
+    elif source == "live":
         label = "Live Socrata"
         tone = "good"
     elif source == "cache-fallback":
@@ -783,7 +796,7 @@ def _air_data_status() -> dict[str, object]:
         "latest_observation": latest_time.isoformat() if pd.notna(latest_time) else None,
         "latest_age_hours": latest_age_hours,
         "refreshed_at": PREPARED.refreshed_at,
-        "warning": PREPARED.source_warning,
+        "warning": AIR_DATA_LOAD_ERROR or PREPARED.source_warning,
     }
 
 
@@ -1101,6 +1114,7 @@ def map_workspace():
                 "mapbox_config": _workspace_mapbox_config(),
                 "active_mode": requested_mode,
                 "active_aqi_view": requested_aqi_view,
+                "air_refresh_interval_seconds": config.AIR_DATA_REFRESH_INTERVAL_SECONDS,
                 "air_config": {
                     "selected_metric": selected_metric,
                     "selected_metric_label": _air_metric_label(selected_metric),
@@ -1167,7 +1181,7 @@ def map_workspace():
 
     selected_time = request.args.get("time")
     if not selected_time or all(opt["value"] != selected_time for opt in time_options):
-        selected_time = time_options[0]["value"]
+        selected_time = time_options[-1]["value"]
 
     aggregated = get_aggregated(bin_code, selected_air_metric)
     time_value = pd.to_datetime(selected_time)
@@ -1418,7 +1432,7 @@ def workspace_census_overlay():
     return jsonify(_build_census_overlay(metric, view, year_new, year_old))
 
 
-@app.route("/internal/refresh-air-data", methods=["POST"])
+@app.route("/internal/refresh-air-data", methods=["GET", "POST"])
 def refresh_air_data():
     expected_secret = os.getenv(config.CRON_SECRET_ENV_VAR, "").strip()
     if not expected_secret:
@@ -1428,7 +1442,10 @@ def refresh_air_data():
         return jsonify({"ok": False, "error": "Unauthorized"}), 401
 
     try:
-        prepared = _reload_air_data(refresh=True)
+        prepared = _ensure_air_data_loaded(refresh=True)
+        if AIR_DATA_LOAD_ERROR or prepared.source != "live" or prepared.time_series.empty:
+            app.logger.warning("Air-data refresh did not produce live observations: %s", AIR_DATA_LOAD_ERROR or prepared.source_warning)
+            return jsonify({"ok": False, "error": "Live air-quality data could not be refreshed."}), 503
         if "time" in prepared.time_series.columns:
             latest_time = pd.to_datetime(prepared.time_series["time"], errors="coerce").max()
         else:
