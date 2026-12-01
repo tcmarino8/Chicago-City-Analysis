@@ -1015,9 +1015,40 @@ def _build_network_overlay(
     return {"nodes": nodes, "edges": edges}
 
 
+def _workspace_overlay_configs() -> dict[str, object]:
+    return {
+        "energy_config": {
+            "dataset_options": [
+                {"value": dataset_id, "label": dataset_name}
+                for dataset_id, dataset_name in ENERGY_DATASET_IDS.items()
+            ],
+            "selected_dataset_id": DEFAULT_ENERGY_DATASET_ID,
+            "selected_metric": DEFAULT_ENERGY_METRIC,
+            "metric_options": [{"value": DEFAULT_ENERGY_METRIC, "label": "Site Eui Kbtu Sq Ft"}],
+        },
+        "census_config": {
+            "selected_metric": "median_income",
+            "selected_view": DEFAULT_CENSUS_VIEW,
+            "selected_year_new": DEFAULT_CENSUS_YEAR_NEW,
+            "selected_year_old": DEFAULT_CENSUS_YEAR_OLD,
+            "view_options": [
+                {"value": "single", "label": "Single Year"},
+                {"value": "change", "label": "Change (New - Old)"},
+            ],
+            "year_options": [
+                {"value": year, "label": str(year)}
+                for year in CENSUS_YEAR_OPTIONS
+            ],
+            "metric_options": [
+                {"value": key, "label": value["label"]}
+                for key, value in CENSUS_METRICS.items()
+            ],
+        },
+    }
+
+
 @app.route("/workspace")
 def map_workspace():
-    _ensure_air_data_loaded()
     json_request = request.args.get("format") == "json"
     bin_code = request.args.get("bin", config.DEFAULT_BIN)
     requested_mode = request.args.get("mode", "explorer")
@@ -1030,6 +1061,49 @@ def map_workspace():
     needs_network_overlay = requested_aqi_view == "network"
     needs_interpolation_overlay = requested_aqi_view == "interpolation"
 
+    if not json_request:
+        if bin_code not in config.BIN_OPTIONS:
+            bin_code = config.DEFAULT_BIN
+        method = request.args.get("method", "linear")
+        if method not in {value for _, value in WORKSPACE_METHOD_OPTIONS}:
+            method = "linear"
+        try:
+            grid_resolution = int(request.args.get("grid", str(config.DEFAULT_GRID_RESOLUTION)))
+        except ValueError:
+            grid_resolution = config.DEFAULT_GRID_RESOLUTION
+        selected_metric = request.args.get("aq_metric", "aqi_value")
+        return render_template(
+            "workspace.html",
+            full_bleed=True,
+            bin_code=bin_code,
+            bin_options=config.BIN_OPTIONS,
+            coverage_threshold=_normalized_coverage_threshold(
+                request.args.get("coverage", str(config.DEFAULT_COVERAGE_THRESHOLD)),
+                config.DEFAULT_COVERAGE_THRESHOLD,
+            ),
+            coverage_options=config.COVERAGE_THRESHOLDS,
+            method=method,
+            method_options=WORKSPACE_METHOD_OPTIONS,
+            show_all_points=request.args.get("show_all", "0") in {"1", "true", "True", "on"},
+            distance_options_km=[],
+            selected_distance_km=config.ADJACENCY_DISTANCE_THRESHOLD_KM,
+            grid_resolution=int(np.clip(grid_resolution, 30, 120)),
+            selected_time=request.args.get("time"),
+            workspace_payload={
+                "map_center": DEFAULT_MAP_CENTER,
+                "mapbox_config": _workspace_mapbox_config(),
+                "active_mode": requested_mode,
+                "active_aqi_view": requested_aqi_view,
+                "air_config": {
+                    "selected_metric": selected_metric,
+                    "selected_metric_label": _air_metric_label(selected_metric),
+                    "metric_options": [{"value": selected_metric, "label": _air_metric_label(selected_metric)}],
+                },
+                **_workspace_overlay_configs(),
+            },
+        )
+
+    _ensure_air_data_loaded()
     air_metric_options = _air_metric_options(PREPARED.time_series)
     valid_air_metrics = {opt["value"] for opt in air_metric_options}
     selected_air_metric = request.args.get("aq_metric", "aqi_value")
@@ -1069,40 +1143,19 @@ def map_workspace():
             message = "No usable air-quality observations are available."
         else:
             message = "No observations are available for the selected air-quality metric."
-        if json_request:
-            return jsonify(
-                {
-                    "workspace_payload": {
-                        "map_center": MAP_CENTER,
-                        "mapbox_config": _workspace_mapbox_config(),
-                        "report": {"cards": [], "insights": [], "trend": [], "data_status": _air_data_status()},
-                    },
-                    "time_options": [],
-                    "selected_time": None,
-                    "distance_options_km": [],
-                    "selected_distance_km": config.ADJACENCY_DISTANCE_THRESHOLD_KM,
-                    "message": message,
-                }
-            )
-        return render_template(
-            "workspace.html",
-            full_bleed=True,
-            bin_code=bin_code,
-            bin_options=config.BIN_OPTIONS,
-            air_metric_options=air_metric_options,
-            selected_air_metric=selected_air_metric,
-            coverage_threshold=coverage_threshold,
-            coverage_options=config.COVERAGE_THRESHOLDS,
-            method=method,
-            method_options=WORKSPACE_METHOD_OPTIONS,
-            show_all_points=show_all_points,
-            distance_options_km=[],
-            selected_distance_km=config.ADJACENCY_DISTANCE_THRESHOLD_KM,
-            grid_resolution=grid_resolution,
-            time_options=[],
-            selected_time=None,
-            workspace_payload={},
-            message=message,
+        return jsonify(
+            {
+                "workspace_payload": {
+                    "map_center": MAP_CENTER,
+                    "mapbox_config": _workspace_mapbox_config(),
+                    "report": {"cards": [], "insights": [], "trend": [], "data_status": _air_data_status()},
+                },
+                "time_options": [],
+                "selected_time": None,
+                "distance_options_km": [],
+                "selected_distance_km": config.ADJACENCY_DISTANCE_THRESHOLD_KM,
+                "message": message,
+            }
         )
 
     selected_time = request.args.get("time")
@@ -1244,15 +1297,6 @@ def map_workspace():
             "loaded": False,
         },
         "energy_summary": ["Energy benchmarking points load on demand. Click Energy to fetch it."],
-        "energy_config": {
-            "dataset_options": [
-                {"value": dataset_id, "label": dataset_name}
-                for dataset_id, dataset_name in ENERGY_DATASET_IDS.items()
-            ],
-            "selected_dataset_id": DEFAULT_ENERGY_DATASET_ID,
-            "selected_metric": DEFAULT_ENERGY_METRIC,
-            "metric_options": [{"value": DEFAULT_ENERGY_METRIC, "label": "Site Eui Kbtu Sq Ft"}],
-        },
         "census_overlay": {
             "available": False,
             "geojson": {"type": "FeatureCollection", "features": []},
@@ -1262,59 +1306,22 @@ def map_workspace():
             "loaded": False,
         },
         "census_summary": ["Census tract choropleth loads on demand. Click Census to fetch it."],
-        "census_config": {
-            "selected_metric": "median_income",
-            "selected_view": DEFAULT_CENSUS_VIEW,
-            "selected_year_new": DEFAULT_CENSUS_YEAR_NEW,
-            "selected_year_old": DEFAULT_CENSUS_YEAR_OLD,
-            "view_options": [
-                {"value": "single", "label": "Single Year"},
-                {"value": "change", "label": "Change (New - Old)"},
-            ],
-            "year_options": [
-                {"value": year, "label": str(year)}
-                for year in CENSUS_YEAR_OPTIONS
-            ],
-            "metric_options": [
-                {"value": key, "label": value["label"]}
-                for key, value in CENSUS_METRICS.items()
-            ],
-        },
+        **_workspace_overlay_configs(),
         "metric_range": {
             "min": float(np.nanmin(df_slice["aqi_value"].to_numpy())) if len(df_slice) else 0.0,
             "max": float(np.nanmax(df_slice["aqi_value"].to_numpy())) if len(df_slice) else 1.0,
         },
     }
 
-    if json_request:
-        return jsonify(
-            {
-                "workspace_payload": workspace_payload,
-                "time_options": time_options,
-                "selected_time": selected_time,
-                "distance_options_km": distance_options_km,
-                "selected_distance_km": selected_distance_km,
-                "message": None,
-            }
-        )
-
-    return render_template(
-        "workspace.html",
-        full_bleed=True,
-        bin_code=bin_code,
-        bin_options=config.BIN_OPTIONS,
-        coverage_threshold=coverage_threshold,
-        coverage_options=config.COVERAGE_THRESHOLDS,
-        method=method,
-        method_options=WORKSPACE_METHOD_OPTIONS,
-        show_all_points=show_all_points,
-        distance_options_km=distance_options_km,
-        selected_distance_km=selected_distance_km,
-        grid_resolution=grid_resolution,
-        time_options=time_options,
-        selected_time=selected_time,
-        workspace_payload=workspace_payload,
-        message=None,
+    return jsonify(
+        {
+            "workspace_payload": workspace_payload,
+            "time_options": time_options,
+            "selected_time": selected_time,
+            "distance_options_km": distance_options_km,
+            "selected_distance_km": selected_distance_km,
+            "message": None,
+        }
     )
 
 

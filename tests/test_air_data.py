@@ -74,6 +74,33 @@ class WorkspaceAirDataTests(unittest.TestCase):
             source="live",
         )
 
+    def test_workspace_shell_does_not_load_air_data(self):
+        with patch.object(data_intake, "get_prepared_data", side_effect=AssertionError("unexpected load")) as loader:
+            response = self.client.get("/workspace", query_string={
+                "mode": "network", "bin": "1h", "aq_metric": "other_metric",
+                "time": "2024-01-02T00:00:00", "show_all": "1",
+            })
+        self.assertEqual(response.status_code, 200)
+        loader.assert_not_called()
+        html = response.get_data(as_text=True)
+        self.assertIn("Loading air-quality observations", html)
+        self.assertIn('"active_aqi_view": "network"', html)
+        self.assertIn('"selected_metric": "other_metric"', html)
+        self.assertIn('value="2024-01-02T00:00:00"', html)
+        self.assertIn('name="show_all" value="1" checked', html)
+        self.assertIn("initialWorkspaceRequest", html)
+
+    def test_deferred_request_preserves_selected_filters(self):
+        with patch.object(data_intake, "get_prepared_data", return_value=self.prepared_data()) as loader:
+            self.client.get("/workspace?bin=12h&aq_metric=other_metric")
+            loader.assert_not_called()
+            response = self.client.get("/workspace?format=json&bin=12h&aq_metric=other_metric&time=2024-01-02T00:00:00")
+        loader.assert_called_once()
+        body = response.get_json()
+        self.assertIsNone(body["message"])
+        self.assertEqual(body["selected_time"], "2024-01-02T00:00:00")
+        self.assertEqual(body["workspace_payload"]["air_config"]["selected_metric"], "other_metric")
+
     def test_load_failure_is_not_reported_as_coverage(self):
         with patch.object(data_intake, "get_prepared_data", side_effect=RuntimeError("test failure")) as loader:
             response = self.client.get("/workspace?format=json")

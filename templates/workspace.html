@@ -64,8 +64,8 @@
     <div class="control-group" data-modes="explorer">
       <label>Compare observations</label>
       <div class="time-navigation">
-        <button type="button" id="comparison-start" {% if not selected_time %}disabled{% endif %}>Set start</button>
-        <button type="button" id="comparison-end" {% if not selected_time %}disabled{% endif %}>Set end</button>
+        <button type="button" id="comparison-start" disabled>Set start</button>
+        <button type="button" id="comparison-end" disabled>Set end</button>
         <button type="button" id="comparison-show" disabled>Compare</button>
       </div>
       <span id="comparison-selection" aria-live="polite">Set a start and end time.</span>
@@ -164,9 +164,10 @@
 
     <div class="help-popover" id="help-popover" hidden></div>
 
-    {% if message %}
-      <div class="message floating-message">{{ message }}</div>
-    {% endif %}
+    <div class="message floating-message" id="workspace-message" role="status" aria-live="polite">
+      <span id="workspace-message-text">Loading air-quality observations...</span>
+      <button type="button" id="workspace-retry" hidden>Retry</button>
+    </div>
   </div>
 
   <section class="overlay-panel" id="overlay-panel" aria-labelledby="overlay-title">
@@ -209,7 +210,15 @@
   </section>
 </div>
 
-<script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
+<script>
+  const initialWorkspaceController = new AbortController();
+  const initialWorkspaceParams = new URLSearchParams(window.location.search);
+  initialWorkspaceParams.set('format', 'json');
+  const initialWorkspaceRequest = fetch(`/workspace?${initialWorkspaceParams}`, {
+    signal: initialWorkspaceController.signal,
+  }).then(response => ({ response }), error => ({ error }));
+</script>
+<script src="https://cdn.plot.ly/plotly-2.35.2.min.js" onerror="document.getElementById('workspace-message-text').textContent = 'Map library could not be loaded. Reload the page to try again.'"></script>
 <script>
   (function() {
     const payload = {{ workspace_payload|tojson }};
@@ -479,6 +488,7 @@
       zoomOut.disabled = false;
       applyMode(activeMode, activeAqiView);
       new ResizeObserver(() => Plotly.Plots.resize(mapElement)).observe(mapElement);
+      if (updateController === initialWorkspaceController) refreshWorkspace(true);
     }).catch(error => {
       document.getElementById('overlay-stats').textContent = `Map could not be loaded: ${error.message}`;
       document.getElementById('overlay-panel').classList.remove('is-hidden');
@@ -1134,7 +1144,11 @@
     let timeOptions = payload.time_options || [];
     let comparison = { start: null, end: null };
     let comparisonController = null;
-    let updateController = null;
+    let updateController = initialWorkspaceController;
+    let airDataLoaded = false;
+    const workspaceMessage = document.getElementById('workspace-message');
+    const workspaceMessageText = document.getElementById('workspace-message-text');
+    const workspaceRetry = document.getElementById('workspace-retry');
 
     function updateTimeNavigation() {
       const index = timeOptions.findIndex(option => option.value === timeInput.value);
@@ -1233,16 +1247,23 @@
       }
     }
 
-    async function refreshWorkspace() {
-      if (updateController) updateController.abort();
-      updateController = new AbortController();
+    async function refreshWorkspace(initial = false) {
+      if (!initial) {
+        if (updateController) updateController.abort();
+        updateController = new AbortController();
+      }
       const controller = updateController;
-      const params = new URLSearchParams(new FormData(form));
-      params.set('mode', activeMode);
-      params.set('aqi_view', activeAqiView);
+      const params = initial ? new URLSearchParams(initialWorkspaceParams) : new URLSearchParams(new FormData(form));
+      if (!initial) {
+        params.set('mode', activeMode);
+        params.set('aqi_view', activeAqiView);
+      }
       params.set('format', 'json');
-      workspaceShell.classList.add('workspace-updating');
+      if (airDataLoaded) workspaceShell.classList.add('workspace-updating');
       dataStatusEl.textContent = 'Updating';
+      workspaceMessage.hidden = false;
+      workspaceMessageText.textContent = 'Loading air-quality observations...';
+      workspaceRetry.hidden = true;
       previousTime.disabled = true;
       nextTime.disabled = true;
       comparisonStart.disabled = true;
@@ -1250,14 +1271,17 @@
       comparisonShow.disabled = true;
 
       try {
-        const response = await fetch(`/workspace?${params.toString()}`, { signal: controller.signal });
+        const result = initial
+          ? await initialWorkspaceRequest
+          : { response: await fetch(`/workspace?${params.toString()}`, { signal: controller.signal }) };
+        if (result.error) throw result.error;
+        const response = result.response;
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const data = await response.json();
+        if (controller.signal.aborted) return;
         const next = data.workspace_payload || {};
         if (data.message || !next.map_center) {
-          params.delete('format');
-          window.location.assign(`/workspace?${params.toString()}`);
-          return;
+          throw new Error(data.message || 'The workspace response was incomplete.');
         }
 
         Object.assign(payload, next);
@@ -1284,6 +1308,9 @@
         statsByMode.network = next.network_summary || [];
         statsByMode.interpolation = next.interpolation_stats || [];
 
+        if (!airDataLoaded) {
+          await Plotly.relayout('workspace-map', { 'mapbox.center': next.map_center });
+        }
         await Plotly.restyle('workspace-map', {
           lat: [points.map(point => point.latitude)],
           lon: [points.map(point => point.longitude)],
@@ -1318,11 +1345,19 @@
         }, [3]);
 
         params.delete('format');
+        params.set('mode', activeMode);
+        params.set('aqi_view', activeAqiView);
         params.set('time', data.selected_time);
         history.replaceState(null, '', `/workspace?${params.toString()}`);
+        airDataLoaded = true;
+        workspaceMessage.hidden = true;
         applyMode(activeMode, activeAqiView);
       } catch (error) {
         if (error.name !== 'AbortError') {
+          workspaceMessageText.textContent = `Air-quality data could not be updated: ${error.message}`;
+          workspaceMessage.hidden = false;
+          workspaceRetry.hidden = false;
+          dataStatusEl.textContent = 'Data unavailable';
           statsEl.replaceChildren();
           const item = document.createElement('li');
           item.textContent = `Filters could not be updated: ${error.message}`;
@@ -1331,14 +1366,15 @@
       } finally {
         if (updateController === controller) {
           workspaceShell.classList.remove('workspace-updating');
-          comparisonStart.disabled = !timeInput.value;
-          comparisonEnd.disabled = !timeInput.value;
+          comparisonStart.disabled = !airDataLoaded || !timeInput.value;
+          comparisonEnd.disabled = !airDataLoaded || !timeInput.value;
           updateTimeNavigation();
           updateComparisonSelection();
         }
       }
     }
 
+    workspaceRetry.addEventListener('click', () => refreshWorkspace());
     form.addEventListener('submit', event => {
       event.preventDefault();
       refreshWorkspace();
