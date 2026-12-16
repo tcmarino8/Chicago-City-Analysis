@@ -54,6 +54,35 @@ class StreetOverlayTests(unittest.TestCase):
         self.assertEqual(loaded, cached)
         self.assertEqual(osmnx.graph_from_place.call_count, 2)
 
+    def test_longest_style_returns_highlight_segments(self):
+        graph = Mock()
+        graph.number_of_nodes.return_value = 3
+        graph.number_of_edges.return_value = 2
+
+        edge_a = Mock()
+        edge_a.geom_type = "LineString"
+        edge_a.xy = ([-87.6, -87.61], [41.8, 41.81])
+        edge_b = Mock()
+        edge_b.geom_type = "LineString"
+        edge_b.xy = ([-87.62, -87.63], [41.82, 41.83])
+
+        edges = Mock()
+        edges.geometry.items.return_value = [("a", edge_a), ("b", edge_b)]
+        edges.columns = ["length"]
+        edges.__getitem__ = Mock(return_value=[100.0, 1000.0])
+
+        osmnx = Mock()
+        osmnx.graph_from_place.return_value = graph
+        osmnx.graph_to_gdfs.return_value = edges
+
+        with patch.object(app, "ox", osmnx):
+            overlay = app._build_street_overlay(style="longest")
+
+        self.assertTrue(overlay["available"])
+        self.assertEqual(overlay["highlight_label"].startswith("Top 10% by road length"), True)
+        self.assertTrue(len(overlay["highlight_lat"]) > 0)
+        self.assertTrue(len(overlay["highlight_lon"]) > 0)
+
 
 if __name__ == "__main__":
     unittest.main()

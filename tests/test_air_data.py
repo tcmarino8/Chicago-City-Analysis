@@ -135,6 +135,25 @@ class WorkspaceAirDataTests(unittest.TestCase):
             response = self.client.get("/workspace?format=json&bin=12h")
         self.assertEqual(response.get_json()["selected_time"], "2024-01-02T00:00:00")
 
+    def test_metric_range_spans_all_bins_for_selected_interval(self):
+        frame = pd.DataFrame({
+            "sensor_name": ["one", "one", "two", "two"],
+            "time": pd.to_datetime(["2024-01-01", "2024-01-02", "2024-01-01", "2024-01-02"]),
+            "latitude": [41.8, 41.8, 41.9, 41.9],
+            "longitude": [-87.6, -87.6, -87.7, -87.7],
+            "aqi_value": [5.0, 40.0, 10.0, 80.0],
+        })
+        self.use_prepared_data(data_intake.PreparedData(
+            time_series=frame,
+            sensor_catalog=frame.drop_duplicates("sensor_name")[["sensor_name", "latitude", "longitude"]],
+            source="live",
+        ))
+
+        response = self.client.get("/workspace?format=json&bin=12h&time=2024-01-01T00:00:00")
+        metric_range = response.get_json()["workspace_payload"]["metric_range"]
+        self.assertEqual(metric_range["min"], 5.0)
+        self.assertEqual(metric_range["max"], 80.0)
+
     def test_refresh_endpoint_reports_live_failure(self):
         self.use_prepared_data(self.prepared_data())
         with patch.dict("os.environ", {"CRON_SECRET": "test-secret"}), \

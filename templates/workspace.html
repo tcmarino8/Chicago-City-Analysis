@@ -114,6 +114,11 @@
       </label>
     </div>
 
+    <div class="control-group" data-modes="streetmaps">
+      <label>Street Style</label>
+      <select id="street-style-select" name="street_style" data-overlay-control="true"></select>
+    </div>
+
     <div class="control-group" data-modes="energy">
       <label>Energy Dataset</label>
       <select id="energy-dataset-select" data-overlay-control="true"></select>
@@ -250,6 +255,11 @@
     let streetSummary = payload.street_summary || ['Street network loads on demand. Click Streetmaps to fetch it.'];
     let streetLoaded = Boolean(streetOverlay.loaded && streetOverlay.lat && streetOverlay.lat.length);
     let streetLoading = false;
+    const streetConfig = payload.street_config || {
+      style_options: [{ value: 'plain', label: 'All streets' }],
+      selected_style: 'plain',
+    };
+    let selectedStreetStyle = streetConfig.selected_style || 'plain';
     const weatherOverlay = payload.weather_overlay || { available: false, points: [], loaded: false };
     let weatherSummary = payload.weather_summary || ['Live NOAA weather loads on demand. Click Weather to fetch it.'];
     let weatherPoints = Array.isArray(weatherOverlay.points) ? weatherOverlay.points : [];
@@ -393,6 +403,20 @@
       name: 'OSMnx Streets'
     };
 
+    const streetHighlightTrace = {
+      type: 'scattermapbox',
+      mode: 'lines',
+      lat: streetOverlay.highlight_lat || [],
+      lon: streetOverlay.highlight_lon || [],
+      line: {
+        width: streetOverlay.highlight_width || 2.8,
+        color: streetOverlay.highlight_color || 'rgba(255, 195, 86, 0.95)'
+      },
+      hoverinfo: 'none',
+      visible: false,
+      name: streetOverlay.highlight_label || 'Styled Streets'
+    };
+
     const energyTrace = {
       type: 'scattermapbox',
       mode: 'markers',
@@ -479,7 +503,7 @@
     const mapElement = document.getElementById('workspace-map');
     const zoomIn = document.getElementById('zoom-in');
     const zoomOut = document.getElementById('zoom-out');
-    Plotly.newPlot(mapElement, [explorerTrace, networkEdgeTrace, networkNodeTrace, interpolationTrace, weatherTrace, streetTrace, energyTrace, censusTrace], layout, {
+    Plotly.newPlot(mapElement, [explorerTrace, networkEdgeTrace, networkNodeTrace, interpolationTrace, weatherTrace, streetTrace, streetHighlightTrace, energyTrace, censusTrace], layout, {
       displayModeBar: true,
       responsive: true,
       scrollZoom: true
@@ -543,6 +567,7 @@
     const airMetricSelect = document.getElementById('air-metric-select');
     const energyDatasetSelect = document.getElementById('energy-dataset-select');
     const energyMetricSelect = document.getElementById('energy-metric-select');
+    const streetStyleSelect = document.getElementById('street-style-select');
     const censusMetricSelect = document.getElementById('census-metric-select');
     const censusViewSelect = document.getElementById('census-view-select');
     const censusYearNewSelect = document.getElementById('census-year-new-select');
@@ -588,6 +613,7 @@
 
     fillSelect(energyDatasetSelect, energyConfig.dataset_options || [], selectedEnergyDataset);
     fillSelect(energyMetricSelect, energyConfig.metric_options || [], selectedEnergyMetric);
+    fillSelect(streetStyleSelect, streetConfig.style_options || [{ value: 'plain', label: 'All streets' }], selectedStreetStyle);
     fillSelect(airMetricSelect, airConfig.metric_options || [], airConfig.selected_metric || 'aqi_value');
     fillSelect(censusMetricSelect, censusConfig.metric_options || [], selectedCensusMetric);
     fillSelect(censusViewSelect, censusConfig.view_options || [], selectedCensusView);
@@ -596,6 +622,7 @@
 
     selectedEnergyDataset = energyDatasetSelect.value || selectedEnergyDataset;
     selectedEnergyMetric = energyMetricSelect.value || selectedEnergyMetric;
+    selectedStreetStyle = streetStyleSelect.value || selectedStreetStyle;
     selectedCensusMetric = censusMetricSelect.value || selectedCensusMetric;
     selectedCensusView = censusViewSelect.value || selectedCensusView;
     selectedCensusYearNew = censusYearNewSelect.value || selectedCensusYearNew;
@@ -727,23 +754,23 @@
       modeInput.value = mode;
       aqiViewInput.value = activeAqiView;
 
-      let visibility = [false, false, false, false, false, false, false, false];
+      let visibility = [false, false, false, false, false, false, false, false, false];
       if (mode === 'explorer') {
         if (activeAqiView === 'network') {
-          visibility = [false, true, true, false, false, false, false, false];
+          visibility = [false, true, true, false, false, false, false, false, false];
         } else if (activeAqiView === 'interpolation') {
-          visibility = [false, false, false, true, false, false, false, false];
+          visibility = [false, false, false, true, false, false, false, false, false];
         } else {
-          visibility = [true, false, false, false, false, false, false, false];
+          visibility = [true, false, false, false, false, false, false, false, false];
         }
       } else if (mode === 'weather') {
-        visibility = [true, false, false, false, true, false, false, false];
+        visibility = [true, false, false, false, true, false, false, false, false];
       } else if (mode === 'streetmaps') {
-        visibility = [true, false, false, false, false, true, false, false];
+        visibility = [true, false, false, false, false, true, true, false, false];
       } else if (mode === 'energy') {
-        visibility = [false, false, false, false, false, false, true, false];
+        visibility = [false, false, false, false, false, false, false, true, false];
       } else if (mode === 'census') {
-        visibility = [false, false, false, false, false, false, false, true];
+        visibility = [false, false, false, false, false, false, false, false, true];
       }
       Plotly.restyle('workspace-map', { visible: visibility });
 
@@ -806,10 +833,10 @@
 
     async function loadStreetOverlay() {
       streetLoading = true;
-      renderStreetStats(['Loading Chicago street network…']);
+      renderStreetStats([`Loading Chicago street network (${selectedStreetStyle})…`]);
 
       try {
-        const response = await fetch('/workspace/street-overlay', { method: 'GET' });
+        const response = await fetch(`/workspace/street-overlay?style=${encodeURIComponent(selectedStreetStyle)}`, { method: 'GET' });
         if (!response.ok) {
           throw new Error(`HTTP ${response.status}`);
         }
@@ -817,8 +844,20 @@
         const data = await response.json();
         const lat = Array.isArray(data.lat) ? data.lat : [];
         const lon = Array.isArray(data.lon) ? data.lon : [];
+        const highlightLat = Array.isArray(data.highlight_lat) ? data.highlight_lat : [];
+        const highlightLon = Array.isArray(data.highlight_lon) ? data.highlight_lon : [];
+        const highlightWidth = Number.isFinite(data.highlight_width) ? data.highlight_width : 2.8;
+        const highlightColor = data.highlight_color || 'rgba(255, 195, 86, 0.95)';
+        const highlightLabel = data.highlight_label || 'Styled Streets';
 
         await Plotly.restyle('workspace-map', { lat: [lat], lon: [lon] }, [5]);
+        await Plotly.restyle('workspace-map', {
+          lat: [highlightLat],
+          lon: [highlightLon],
+          'line.width': [highlightWidth],
+          'line.color': [highlightColor],
+          name: [highlightLabel]
+        }, [6]);
 
         streetLoaded = Boolean(lat.length && lon.length && data.available);
         streetSummary = Array.isArray(data.summary) && data.summary.length
@@ -836,6 +875,14 @@
         streetLoading = false;
       }
     }
+
+    streetStyleSelect.addEventListener('change', () => {
+      selectedStreetStyle = streetStyleSelect.value || 'plain';
+      streetLoaded = false;
+      if (activeMode === 'streetmaps' && !streetLoading) {
+        loadStreetOverlay();
+      }
+    });
 
     function renderWeatherStats(items) {
       statsByMode.weather = items;

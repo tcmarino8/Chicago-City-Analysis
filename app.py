@@ -220,6 +220,13 @@ DEFAULT_CENSUS_YEAR_NEW = CENSUS_YEAR_OPTIONS[0]
 DEFAULT_CENSUS_YEAR_OLD = CENSUS_YEAR_OPTIONS[1] if len(CENSUS_YEAR_OPTIONS) > 1 else CENSUS_YEAR_OPTIONS[0]
 AIR_QUALITY_SUBVIEWS = {"sensors", "network", "interpolation"}
 DEFAULT_AIR_QUALITY_SUBVIEW = "sensors"
+STREET_OVERLAY_STYLES = {
+    "plain": "All streets",
+    "longest": "Longest roads",
+    "width": "Widest roads (lanes)",
+    "elevation": "Steepest roads (grade)",
+}
+DEFAULT_STREET_OVERLAY_STYLE = "plain"
 AIR_METRIC_LABELS = {
     "aqi_value": "PM2.5 Mass (Configured)",
     "pm2_5concmassindividual_raw": "PM2.5 Mass (Raw)",
@@ -914,65 +921,179 @@ def _interpolation_stats(result: interpolation_models.InterpolationResult, metri
     ]
 
 
-def _build_street_overlay(place_name: str = STREET_MAP_PLACE_NAME) -> dict[str, object]:
+def _build_street_overlay(
+    place_name: str = STREET_MAP_PLACE_NAME,
+    style: str = DEFAULT_STREET_OVERLAY_STYLE,
+) -> dict[str, object]:
     if ox is None:
         return {
             "available": False,
             "lat": [],
             "lon": [],
+            "highlight_lat": [],
+            "highlight_lon": [],
+            "highlight_label": "",
+            "highlight_color": "rgba(255, 195, 86, 0.95)",
+            "highlight_width": 2.8,
             "summary": ["Street map unavailable: install osmnx to enable this mode."],
         }
 
     try:
-        return _load_street_overlay(place_name)
+        return _load_street_overlay(place_name, style)
     except Exception as exc:
         app.logger.exception("Failed to load street network for %s", place_name)
         return {
             "available": False,
             "lat": [],
             "lon": [],
+            "highlight_lat": [],
+            "highlight_lon": [],
+            "highlight_label": "",
+            "highlight_color": "rgba(255, 195, 86, 0.95)",
+            "highlight_width": 2.8,
             "summary": [f"Street map unavailable: {exc}"],
         }
 
 
-@lru_cache(maxsize=1)
-def _load_street_overlay(place_name: str) -> dict[str, object]:
+def _line_geometries(geom) -> list:
+    if geom is None:
+        return []
+    if geom.geom_type == "LineString":
+        return [geom]
+    if geom.geom_type == "MultiLineString":
+        return list(geom.geoms)
+    return []
+
+
+def _append_line_segments(lat: list[float | None], lon: list[float | None], geom) -> int:
+    added = 0
+    for line in _line_geometries(geom):
+        xs, ys = line.xy
+        lon.extend(float(x) for x in xs)
+        lat.extend(float(y) for y in ys)
+        lon.append(None)
+        lat.append(None)
+        added += 1
+    return added
+
+
+def _lane_count(value: object) -> float | None:
+    if value is None or pd.isna(value):
+        return None
+    if isinstance(value, (list, tuple, set)):
+        lane_values = [_lane_count(entry) for entry in value]
+        lane_values = [entry for entry in lane_values if entry is not None]
+        return max(lane_values) if lane_values else None
+    text = str(value).strip()
+    if not text:
+        return None
+    if ";" in text:
+        lane_values = [_lane_count(part.strip()) for part in text.split(";")]
+        lane_values = [entry for entry in lane_values if entry is not None]
+        return max(lane_values) if lane_values else None
+    try:
+        parsed = float(text)
+    except ValueError:
+        return None
+    if np.isfinite(parsed):
+        return parsed
+    return None
+
+
+@lru_cache(maxsize=8)
+def _load_street_overlay(place_name: str, style: str) -> dict[str, object]:
     if ox is None:
         raise RuntimeError("osmnx is required to load the street network")
     graph = ox.graph_from_place(place_name, network_type="drive")
     edges = ox.graph_to_gdfs(graph, nodes=False, edges=True)
+    geometry_source = getattr(edges, "geometry", [])
+    if hasattr(geometry_source, "items"):
+        geometry_items = list(geometry_source.items())
+    else:
+        geometry_items = list(enumerate(geometry_source))
+    edge_index = [edge_id for edge_id, _ in geometry_items]
+    style = style if style in STREET_OVERLAY_STYLES else DEFAULT_STREET_OVERLAY_STYLE
     lat: list[float | None] = []
     lon: list[float | None] = []
+    highlight_lat: list[float | None] = []
+    highlight_lon: list[float | None] = []
     edge_segments = 0
+    highlight_segments = 0
+    highlight_label = ""
+    highlight_color = "rgba(255, 195, 86, 0.95)"
+    highlight_width = 2.8
+    style_summary: list[str] = []
 
-    for geom in edges.geometry:
-        if geom is None:
-            continue
+    style_metric = pd.Series(False, index=edge_index, dtype="bool")
+    metric_values = pd.Series(np.nan, index=edge_index, dtype="float64")
 
-        if geom.geom_type == "LineString":
-            line_geometries = [geom]
-        elif geom.geom_type == "MultiLineString":
-            line_geometries = list(geom.geoms)
-        else:
-            continue
+    raw_columns = getattr(edges, "columns", [])
+    if isinstance(raw_columns, (list, tuple, set, pd.Index)):
+        edge_columns = set(raw_columns)
+    else:
+        try:
+            edge_columns = set(list(raw_columns))
+        except TypeError:
+            edge_columns = set()
 
-        for line in line_geometries:
-            xs, ys = line.xy
-            lon.extend(float(x) for x in xs)
-            lat.extend(float(y) for y in ys)
-            lon.append(None)
-            lat.append(None)
-            edge_segments += 1
+    if style == "longest" and "length" in edge_columns:
+        metric_values = pd.Series(pd.to_numeric(edges["length"], errors="coerce"), index=edge_index, dtype="float64")
+        valid = metric_values.dropna()
+        if not valid.empty:
+            threshold = float(valid.quantile(0.90))
+            style_metric = metric_values >= threshold
+            highlight_label = f"Top 10% by road length (>= {threshold:.0f} m)"
+            style_summary.append(f"Longest-road threshold: {threshold:.0f} m")
+    elif style == "width" and "lanes" in edge_columns:
+        metric_values = pd.Series(edges["lanes"], index=edge_index).map(_lane_count).astype("float64")
+        valid = metric_values.dropna()
+        if not valid.empty:
+            threshold = max(2.0, float(np.ceil(valid.quantile(0.75))))
+            style_metric = metric_values >= threshold
+            highlight_label = f"Roads with {threshold:.0f}+ lanes"
+            style_summary.append(f"Widest-road threshold: {threshold:.0f}+ lanes")
+    elif style == "elevation":
+        if "grade_abs" in edge_columns:
+            metric_values = pd.Series(pd.to_numeric(edges["grade_abs"], errors="coerce"), index=edge_index, dtype="float64").abs()
+        elif "grade" in edge_columns:
+            metric_values = pd.Series(pd.to_numeric(edges["grade"], errors="coerce"), index=edge_index, dtype="float64").abs()
+        valid = metric_values.dropna()
+        if not valid.empty:
+            threshold = float(valid.quantile(0.90))
+            style_metric = metric_values >= threshold
+            highlight_label = f"Top 10% by grade (>= {threshold:.3f})"
+            style_summary.append(f"Steep-road threshold: grade >= {threshold:.3f}")
+
+    for edge_id, geom in geometry_items:
+        edge_segments += _append_line_segments(lat, lon, geom)
+        if bool(style_metric.get(edge_id, False)):
+            highlight_segments += _append_line_segments(highlight_lat, highlight_lon, geom)
+
+    if style != "plain" and highlight_segments == 0:
+        if style == "elevation":
+            style_summary.append("Steep-road styling unavailable: no grade attributes were found in this network.")
+        elif style == "width":
+            style_summary.append("Widest-road styling unavailable: no lane-count attributes were found in this network.")
+        elif style == "longest":
+            style_summary.append("Longest-road styling unavailable: no road-length attributes were found in this network.")
 
     return {
         "available": True,
         "lat": lat,
         "lon": lon,
+        "highlight_lat": highlight_lat,
+        "highlight_lon": highlight_lon,
+        "highlight_label": highlight_label,
+        "highlight_color": highlight_color,
+        "highlight_width": highlight_width,
         "summary": [
             f"Street network: {place_name}",
+            f"Style: {STREET_OVERLAY_STYLES.get(style, STREET_OVERLAY_STYLES[DEFAULT_STREET_OVERLAY_STYLE])}",
             f"Drive graph nodes: {graph.number_of_nodes()}",
             f"Drive graph edges: {graph.number_of_edges()}",
             f"Rendered segments: {edge_segments}",
+            f"Highlighted segments: {highlight_segments}",
+            *style_summary,
         ],
     }
 
@@ -1035,8 +1156,17 @@ def _build_network_overlay(
     return {"nodes": nodes, "edges": edges}
 
 
-def _workspace_overlay_configs() -> dict[str, object]:
+def _workspace_overlay_configs(street_style: str = DEFAULT_STREET_OVERLAY_STYLE) -> dict[str, object]:
+    if street_style not in STREET_OVERLAY_STYLES:
+        street_style = DEFAULT_STREET_OVERLAY_STYLE
     return {
+        "street_config": {
+            "selected_style": street_style,
+            "style_options": [
+                {"value": value, "label": label}
+                for value, label in STREET_OVERLAY_STYLES.items()
+            ],
+        },
         "energy_config": {
             "dataset_options": [
                 {"value": dataset_id, "label": dataset_name}
@@ -1072,6 +1202,9 @@ def map_workspace():
     json_request = request.args.get("format") == "json"
     bin_code = request.args.get("bin", config.DEFAULT_BIN)
     requested_mode = request.args.get("mode", "explorer")
+    requested_street_style = request.args.get("street_style", DEFAULT_STREET_OVERLAY_STYLE)
+    if requested_street_style not in STREET_OVERLAY_STYLES:
+        requested_street_style = DEFAULT_STREET_OVERLAY_STYLE
     requested_aqi_view = request.args.get("aqi_view", DEFAULT_AIR_QUALITY_SUBVIEW)
     if requested_mode in {"network", "interpolation"}:
         requested_aqi_view = requested_mode
@@ -1120,7 +1253,7 @@ def map_workspace():
                     "selected_metric_label": _air_metric_label(selected_metric),
                     "metric_options": [{"value": selected_metric, "label": _air_metric_label(selected_metric)}],
                 },
-                **_workspace_overlay_configs(),
+                **_workspace_overlay_configs(requested_street_style),
             },
         )
 
@@ -1185,6 +1318,11 @@ def map_workspace():
 
     aggregated = get_aggregated(bin_code, selected_air_metric)
     time_value = pd.to_datetime(selected_time)
+    time_values = pd.to_datetime([option["value"] for option in time_options])
+    range_values = aggregated.loc[
+        aggregated["time"].isin(time_values) & aggregated["aqi_value"].notna(),
+        "aqi_value",
+    ]
     merged, uptime_stats = data_intake.compute_uptime(
         aggregated,
         PREPARED.sensor_catalog,
@@ -1303,6 +1441,11 @@ def map_workspace():
             "available": False,
             "lat": [],
             "lon": [],
+            "highlight_lat": [],
+            "highlight_lon": [],
+            "highlight_label": "",
+            "highlight_color": "rgba(255, 195, 86, 0.95)",
+            "highlight_width": 2.8,
             "loaded": False,
         },
         "street_summary": ["Street network loads on demand. Click Streetmaps to fetch it."],
@@ -1327,10 +1470,10 @@ def map_workspace():
             "loaded": False,
         },
         "census_summary": ["Census tract choropleth loads on demand. Click Census to fetch it."],
-        **_workspace_overlay_configs(),
+        **_workspace_overlay_configs(requested_street_style),
         "metric_range": {
-            "min": float(np.nanmin(df_slice["aqi_value"].to_numpy())) if len(df_slice) else 0.0,
-            "max": float(np.nanmax(df_slice["aqi_value"].to_numpy())) if len(df_slice) else 1.0,
+            "min": float(range_values.min()) if not range_values.empty else 0.0,
+            "max": float(range_values.max()) if not range_values.empty else 1.0,
         },
     }
 
@@ -1392,12 +1535,20 @@ def workspace_variance():
 
 @app.route("/workspace/street-overlay")
 def workspace_street_overlay():
-    overlay = _build_street_overlay()
+    style = request.args.get("style", DEFAULT_STREET_OVERLAY_STYLE)
+    if style not in STREET_OVERLAY_STYLES:
+        style = DEFAULT_STREET_OVERLAY_STYLE
+    overlay = _build_street_overlay(style=style)
     return jsonify(
         {
             "available": bool(overlay.get("available", False)),
             "lat": overlay.get("lat", []),
             "lon": overlay.get("lon", []),
+            "highlight_lat": overlay.get("highlight_lat", []),
+            "highlight_lon": overlay.get("highlight_lon", []),
+            "highlight_label": overlay.get("highlight_label", ""),
+            "highlight_color": overlay.get("highlight_color", "rgba(255, 195, 86, 0.95)"),
+            "highlight_width": overlay.get("highlight_width", 2.8),
             "summary": overlay.get("summary", []),
             "loaded": True,
         }
